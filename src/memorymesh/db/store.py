@@ -251,6 +251,11 @@ class MemoryStore:
             ingested_at=ts,
         )
 
+    def ping(self) -> bool:
+        """Verify SQLite connectivity with a lightweight read."""
+        row = self._conn.execute("SELECT 1").fetchone()
+        return row is not None
+
     def search_naive_memories(
         self,
         *,
@@ -258,12 +263,12 @@ class MemoryStore:
         query: str,
         limit: int = 20,
     ) -> list[NaiveMemoryRecord]:
-        """Search append-only naive memories by token overlap (ordered oldest to newest)."""
+        """Search append-only naive memories by keyword overlap and recency."""
         rows = self._conn.execute(
             """
             SELECT * FROM naive_memories
             WHERE namespace = ?
-            ORDER BY ingested_at ASC, rowid ASC
+            ORDER BY ingested_at DESC, rowid DESC
             """,
             (namespace,),
         ).fetchall()
@@ -271,12 +276,14 @@ class MemoryStore:
         if not query_tokens:
             return [self._row_to_naive(r) for r in rows[:limit]]
 
-        matched: list[NaiveMemoryRecord] = []
-        for row in rows:
+        scored: list[tuple[int, int, NaiveMemoryRecord]] = []
+        for idx, row in enumerate(rows):
             row_tokens = set(tokenize_for_fts(str(row["raw_text"])))
-            if query_tokens.intersection(row_tokens):
-                matched.append(self._row_to_naive(row))
-        return matched[:limit]
+            overlap = len(query_tokens.intersection(row_tokens))
+            if overlap > 0:
+                scored.append((overlap, -idx, self._row_to_naive(row)))
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [item[2] for item in scored[:limit]]
 
     def get_source_trusts(self, source_ids: list[str]) -> dict[str, float]:
         """Return mapping of source_id -> trust_score for policy trust checks."""
@@ -289,6 +296,18 @@ class MemoryStore:
             unique_ids,
         ).fetchall()
         return {str(row["id"]): float(row["trust_score"]) for row in rows}
+
+    def get_sources_by_ids(self, source_ids: list[str]) -> dict[str, SourceRecord]:
+        """Return mapping of source_id -> SourceRecord for UI provenance cards."""
+        if not source_ids:
+            return {}
+        unique_ids = list(dict.fromkeys(source_ids))
+        placeholders = ",".join("?" for _ in unique_ids)
+        rows = self._conn.execute(
+            f"SELECT * FROM sources WHERE id IN ({placeholders})",
+            unique_ids,
+        ).fetchall()
+        return {str(row["id"]): self._row_to_source(row) for row in rows}
 
     def get_memory(self, memory_id: str, *, namespace: str | None = None) -> MemoryRecord | None:
         """Fetch a single memory by ID (optionally scoped by namespace)."""
@@ -725,6 +744,11 @@ class MemoryStore:
         else:
             active_at = [m for m in all_memories if m.status == "active" and m.valid_to is None]
 
+        checkpoints = sorted(
+            {ts for m in all_memories for ts in (m.valid_from, m.valid_to) if ts is not None}
+            | {m.ingested_at for m in all_memories if m.valid_from is None}
+        )
+
         ev_rows = self._conn.execute(
             """
             SELECT * FROM decision_events
@@ -739,7 +763,90 @@ class MemoryStore:
             as_of=as_of,
             active_at_as_of=active_at,
             events=[self._row_to_event(r) for r in ev_rows],
+            checkpoints=checkpoints,
         )
+
+    def list_memories(
+        self,
+        *,
+        namespace: str,
+        status: MemoryStatus | None = None,
+        limit: int = 100,
+    ) -> list[MemoryRecord]:
+        """List memories in a namespace ordered newest-first, optionally filtered by status."""
+        if status is not None:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM memories
+                WHERE namespace = ? AND status = ?
+                ORDER BY COALESCE(valid_from, ingested_at) DESC, rowid DESC
+                LIMIT ?
+                """,
+                (namespace, status, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM memories
+                WHERE namespace = ?
+                ORDER BY COALESCE(valid_from, ingested_at) DESC, rowid DESC
+                LIMIT ?
+                """,
+                (namespace, limit),
+            ).fetchall()
+        return [self._row_to_memory(r) for r in rows]
+
+    def get_all_impacted_dependent_ids(self, *, namespace: str) -> list[str]:
+        """Return active memory IDs with a DEPENDS_ON edge to a non-active target memory."""
+        rows = self._conn.execute(
+            """
+            SELECT DISTINCT e.from_memory_id
+            FROM memory_edges e
+            JOIN memories src ON src.id = e.from_memory_id
+            JOIN memories dst ON dst.id = e.to_memory_id
+            WHERE e.namespace = ?
+              AND e.relation_type = 'DEPENDS_ON'
+              AND src.status = 'active'
+              AND dst.status != 'active'
+            ORDER BY e.from_memory_id ASC
+            """,
+            (namespace,),
+        ).fetchall()
+        return [str(r["from_memory_id"]) for r in rows]
+
+    def reset_namespace(self, *, namespace: str) -> dict[str, int]:
+        """Delete all memories, edges, decisions, and naive records in `namespace`."""
+        with self._transaction() as conn:
+            edges_del = conn.execute(
+                "DELETE FROM memory_edges WHERE namespace = ?",
+                (namespace,),
+            ).rowcount
+            conn.execute("DELETE FROM memory_fts WHERE namespace = ?", (namespace,))
+            mem_del = conn.execute(
+                "DELETE FROM memories WHERE namespace = ?",
+                (namespace,),
+            ).rowcount
+            ev_del = conn.execute(
+                "DELETE FROM decision_events WHERE namespace = ?",
+                (namespace,),
+            ).rowcount
+            naive_del = conn.execute(
+                "DELETE FROM naive_memories WHERE namespace = ?",
+                (namespace,),
+            ).rowcount
+            conn.execute(
+                """
+                DELETE FROM sources
+                WHERE id NOT IN (SELECT source_id FROM memories)
+                  AND id NOT IN (SELECT source_id FROM decision_events)
+                """
+            )
+        return {
+            "edges": max(0, edges_del),
+            "memories": max(0, mem_del),
+            "decision_events": max(0, ev_del),
+            "naive_memories": max(0, naive_del),
+        }
 
     def list_decisions(self, *, namespace: str, limit: int = 50) -> list[DecisionEventRecord]:
         """List recent decision audit events (newest first)."""

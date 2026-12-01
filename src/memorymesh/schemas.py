@@ -158,8 +158,8 @@ class NaiveMemoryRecord(BaseModel):
 class IngestRequest(BaseModel):
     """Input payload for ingesting a new statement into MemoryMesh."""
 
-    text: str = Field(min_length=1, max_length=4000)
-    namespace: str = Field(default="default", min_length=1, max_length=64)
+    text: str = Field(min_length=1, max_length=2000)
+    namespace: str = Field(default="default", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     source: SourceInput = Field(
         default_factory=lambda: SourceInput(
             name="user_input", source_type="user_direct", trust_score=0.85
@@ -178,17 +178,19 @@ class IngestResponse(BaseModel):
     affected_memories: list[MemoryRecord] = Field(default_factory=list)
     edges: list[MemoryEdgeRecord] = Field(default_factory=list)
     impacted_dependents: list[MemoryRecord] = Field(default_factory=list)
+    failover_notices: list[str] = Field(default_factory=list)
 
 
 class QueryRequest(BaseModel):
     """Temporal and context-aware retrieval request."""
 
     query: str = Field(min_length=1, max_length=1000)
-    namespace: str = Field(default="default", min_length=1, max_length=64)
+    namespace: str = Field(default="default", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     mode: QueryMode = "current"
     as_of: str | None = Field(default=None, max_length=120)
     context_tags: dict[str, str] = Field(default_factory=dict)
     limit: int = Field(default=10, ge=1, le=50)
+    auto_temporal: bool = False
 
 
 class QueryResultItem(BaseModel):
@@ -219,13 +221,87 @@ class TimelineResponse(BaseModel):
     as_of: str | None = None
     active_at_as_of: list[MemoryRecord] = Field(default_factory=list)
     events: list[DecisionEventRecord] = Field(default_factory=list)
+    checkpoints: list[str] = Field(default_factory=list)
 
 
 class NaiveComparisonResponse(BaseModel):
-    """Side-by-side comparison of MemoryMesh retrieval vs naive append-only storage."""
+    """Side-by-side comparison of MemoryMesh retrieval vs append-only keyword retrieval."""
 
     query: str
     namespace: str
     as_of: str | None = None
+    naive_label: str = "Append-only store (keyword retrieval, no conflict resolution)"
     memorymesh_results: list[QueryResultItem] = Field(default_factory=list)
     naive_results: list[NaiveMemoryRecord] = Field(default_factory=list)
+
+
+class GraphResponse(BaseModel):
+    """Full memory graph snapshot with source provenance and impacted dependency IDs."""
+
+    namespace: str
+    nodes: list[MemoryRecord] = Field(default_factory=list)
+    edges: list[MemoryEdgeRecord] = Field(default_factory=list)
+    sources: dict[str, SourceRecord] = Field(default_factory=dict)
+    impacted_memory_ids: list[str] = Field(default_factory=list)
+
+
+class MemoriesListResponse(BaseModel):
+    """Filtered list of memories for inspection."""
+
+    namespace: str
+    count: int
+    memories: list[MemoryRecord] = Field(default_factory=list)
+
+
+class DecisionsListResponse(BaseModel):
+    """Audit feed of recent conflict resolution decisions."""
+
+    namespace: str
+    count: int
+    decisions: list[DecisionEventRecord] = Field(default_factory=list)
+
+
+class DemoSeedRequest(BaseModel):
+    """Request to seed or replay the 6-step scripted conflict scenario."""
+
+    namespace: str = Field(default="demo", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    use_recorded: bool = True
+    reset: bool = True
+
+
+class DemoResetRequest(BaseModel):
+    """Request to clear a demo* namespace."""
+
+    namespace: str = Field(default="demo", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+class DemoSeedStepResult(BaseModel):
+    """Outcome of a single step in the 6-step conflict demo."""
+
+    step: int
+    title: str
+    response: IngestResponse
+
+
+class DemoSeedResponse(BaseModel):
+    """Full result of seeding/replaying the scripted conflict scenario."""
+
+    namespace: str
+    mode_label: str
+    recorded_run: bool
+    steps: list[DemoSeedStepResult] = Field(default_factory=list)
+
+
+class ErrorDetail(BaseModel):
+    """Structured error body returned on all 4xx/5xx API failures."""
+
+    code: str
+    message: str
+    request_id: str
+    details: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class StandardErrorResponse(BaseModel):
+    """Top-level error wrapper."""
+
+    error: ErrorDetail

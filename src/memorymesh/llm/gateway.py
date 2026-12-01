@@ -17,6 +17,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypeVar
 
@@ -108,6 +109,9 @@ class LLMGateway:
         self._cooldown_until: dict[str, float] = {}
         self._log_lock = threading.Lock()
         self.call_history: list[CallLogEntry] = []
+        self._daily_usage_path = self.runs_dir / "daily_llm_usage.json"
+        self._daily_calls_date: str | None = None
+        self._daily_calls_count: int = 0
 
     def _get_provider_lock(self, name: str) -> threading.Lock:
         with self._state_lock:
@@ -136,6 +140,79 @@ class LLMGateway:
                 self._clock() + duration,
             )
         return duration
+
+    @staticmethod
+    def _current_utc_day() -> str:
+        return datetime.now(UTC).strftime("%Y-%m-%d")
+
+    def _load_daily_usage_locked(self, today: str) -> int:
+        if self._daily_calls_date == today:
+            return self._daily_calls_count
+        count = 0
+        if self._daily_usage_path.exists():
+            try:
+                raw = json.loads(self._daily_usage_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and raw.get("date") == today:
+                    count = max(0, int(raw.get("count", 0)))
+            except (OSError, ValueError, TypeError):
+                count = 0
+        self._daily_calls_date = today
+        self._daily_calls_count = count
+        return count
+
+    def _save_daily_usage_locked(self, today: str, count: int) -> None:
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        payload = {"date": today, "count": count}
+        self._daily_usage_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def get_daily_usage(self) -> tuple[str, int, int]:
+        """Return (utc_day, calls_used_today, daily_cap)."""
+        today = self._current_utc_day()
+        with self._state_lock:
+            count = self._load_daily_usage_locked(today)
+        return today, count, int(self.settings.MEMORYMESH_DAILY_LLM_CALL_CAP)
+
+    def is_daily_cap_reached(self) -> bool:
+        """Return True if today's persisted LLM call budget is exhausted."""
+        _day, count, cap = self.get_daily_usage()
+        return cap <= 0 or count >= cap
+
+    def _consume_daily_quota(self) -> tuple[bool, int, int]:
+        today = self._current_utc_day()
+        cap = int(self.settings.MEMORYMESH_DAILY_LLM_CALL_CAP)
+        with self._state_lock:
+            count = self._load_daily_usage_locked(today)
+            if cap <= 0 or count >= cap:
+                return False, count, cap
+            count += 1
+            self._daily_calls_date = today
+            self._daily_calls_count = count
+            self._save_daily_usage_locked(today, count)
+            return True, count, cap
+
+    @staticmethod
+    def _format_failover_notices(
+        events: list[tuple[str, str]],
+        *,
+        used_target: str,
+        daily_cap: int,
+    ) -> tuple[str, ...]:
+        notices: list[str] = []
+        for pname, reason in events:
+            if reason == "no_providers":
+                msg = f"No live LLM provider configured; used {used_target}."
+            elif reason == "daily_cap":
+                msg = f"Daily LLM call cap ({daily_cap}) reached; used {used_target}."
+            elif reason == "cooldown":
+                msg = f"Provider {pname} skipped (cooldown), used {used_target}."
+            else:
+                msg = f"Provider {pname} failed ({reason}), used {used_target}."
+            if msg not in notices:
+                notices.append(msg)
+        return tuple(notices)
 
     def _get_candidate_providers(self) -> list[tuple[ProviderConfig, str]]:
         registry = self.settings.get_provider_registry()
@@ -222,14 +299,23 @@ class LLMGateway:
         schema_cls: type[TModel],
         case_id: str | None = None,
         sequence_id: str | None = None,
-    ) -> tuple[TModel, ProviderConfig, str, int, dict[str, int], str] | None:
+    ) -> tuple[
+        tuple[TModel, ProviderConfig, str, int, dict[str, int], str] | None,
+        list[tuple[str, str]],
+    ]:
         """Run failover chain with per-provider serialization, cooldowns, and JSON retry."""
         candidates = self._get_candidate_providers()
         max_schema_retries = self.settings.MEMORYMESH_MAX_SCHEMA_RETRIES
         base_cooldown = float(self.settings.MEMORYMESH_PROVIDER_COOLDOWN_SECONDS)
+        provider_events: list[tuple[str, str]] = []
+
+        if not candidates:
+            provider_events.append(("none", "no_providers"))
+            return None, provider_events
 
         for cfg, api_key in candidates:
             if self.is_in_cooldown(cfg.name):
+                provider_events.append((cfg.name, "cooldown"))
                 self._record_call(
                     CallLogEntry(
                         timestamp=utc_now_iso(),
@@ -258,6 +344,7 @@ class LLMGateway:
             # Enforce strictly one active request at a time per provider
             with provider_lock:
                 if self.is_in_cooldown(cfg.name):
+                    provider_events.append((cfg.name, "cooldown"))
                     continue
 
                 messages: list[dict[str, str]] = [
@@ -268,6 +355,31 @@ class LLMGateway:
                 total_latency = 0
 
                 for attempt in range(1, max_schema_retries + 2):
+                    allowed, _used, cap = self._consume_daily_quota()
+                    if not allowed:
+                        provider_events.append(("none", "daily_cap"))
+                        self._record_call(
+                            CallLogEntry(
+                                timestamp=utc_now_iso(),
+                                run_id=self.run_id,
+                                case_id=case_id,
+                                sequence_id=sequence_id,
+                                task=task,
+                                provider=cfg.name,
+                                model=cfg.model,
+                                prompt_version=prompt_version,
+                                attempt_number=attempt,
+                                status="daily_cap_exceeded",
+                                validation_status="daily_cap",
+                                latency_ms=0,
+                                token_usage={},
+                                cooldown_applied_seconds=0.0,
+                                raw_output=None,
+                                error_detail=f"Daily LLM call cap ({cap}) reached.",
+                            )
+                        )
+                        return None, provider_events
+
                     try:
                         res = adapter.complete(
                             provider=cfg,
@@ -278,6 +390,7 @@ class LLMGateway:
                             timeout_seconds=self.settings.MEMORYMESH_DEFAULT_TIMEOUT_SECONDS,
                         )
                     except ProviderRequestError as exc:
+                        provider_events.append((cfg.name, exc.error_kind))
                         cooldown_secs = (
                             max(base_cooldown, 300.0)
                             if exc.error_kind == "auth_error"
@@ -350,6 +463,7 @@ class LLMGateway:
                                 }
                             )
                             continue
+                        provider_events.append((cfg.name, "invalid_json"))
                         break
 
                     val_tag = "valid" if attempt == 1 else "valid_after_retry"
@@ -373,9 +487,16 @@ class LLMGateway:
                             error_detail=None,
                         )
                     )
-                    return validated, cfg, val_tag, total_latency, merged_usage, res.raw_text
+                    return (
+                        validated,
+                        cfg,
+                        val_tag,
+                        total_latency,
+                        merged_usage,
+                        res.raw_text,
+                    ), provider_events
 
-        return None
+        return None, provider_events
 
     def extract_with_meta(
         self,
@@ -395,7 +516,7 @@ class LLMGateway:
             untrusted_input=safe_input,
         )
 
-        outcome = self._invoke_validated(
+        outcome, provider_events = self._invoke_validated(
             task="extract",
             prompt_version=tmpl.prompt_version,
             system_prompt=sys_msg,
@@ -404,8 +525,14 @@ class LLMGateway:
             case_id=case_id,
             sequence_id=sequence_id,
         )
+        cap = int(self.settings.MEMORYMESH_DAILY_LLM_CALL_CAP)
         if outcome is not None:
             claim, cfg, _val_tag, _lat, usage, _raw = outcome
+            notices = self._format_failover_notices(
+                provider_events,
+                used_target=cfg.name,
+                daily_cap=cap,
+            )
             return ExtractionOutput(
                 claim=claim,
                 engine="llm",
@@ -413,12 +540,18 @@ class LLMGateway:
                 model_version=cfg.model,
                 prompt_version=tmpl.prompt_version,
                 token_usage=usage,
+                failover_notices=notices,
             )
 
         fallback_claim = self._rule_extractor.extract(
             text,
             explicit_valid_from=explicit_valid_from,
             explicit_context=explicit_context,
+        )
+        fallback_notices = self._format_failover_notices(
+            provider_events,
+            used_target="rule_fallback",
+            daily_cap=cap,
         )
         self._record_call(
             CallLogEntry(
@@ -437,7 +570,11 @@ class LLMGateway:
                 token_usage={},
                 cooldown_applied_seconds=0.0,
                 raw_output=None,
-                error_detail="All enabled providers failed or in cooldown.",
+                error_detail=(
+                    fallback_notices[0]
+                    if fallback_notices
+                    else "All enabled providers failed or in cooldown."
+                ),
             )
         )
         return ExtractionOutput(
@@ -447,6 +584,7 @@ class LLMGateway:
             model_version=self._rule_extractor.model_version,
             prompt_version="none",
             token_usage={},
+            failover_notices=fallback_notices,
         )
 
     def decide_with_meta(
@@ -460,7 +598,15 @@ class LLMGateway:
         sequence_id: str | None = None,
     ) -> DecisionOutput:
         """Propose conflict decision via failover chain, degrading to rule_fallback."""
-        if not candidates and self.skip_decide_when_no_candidates:
+        has_ready_provider = any(
+            not self.is_in_cooldown(cfg.name) for cfg, _ in self._get_candidate_providers()
+        )
+        if (
+            not candidates
+            and self.skip_decide_when_no_candidates
+            and has_ready_provider
+            and not self.is_daily_cap_reached()
+        ):
             proposal = ConflictDecisionProposal(
                 decision="COEXIST",
                 target_memory_ids=[],
@@ -515,7 +661,7 @@ class LLMGateway:
             candidates_block=candidates_block,
         )
 
-        outcome = self._invoke_validated(
+        outcome, provider_events = self._invoke_validated(
             task="decide",
             prompt_version=tmpl.prompt_version,
             system_prompt=sys_msg,
@@ -524,8 +670,14 @@ class LLMGateway:
             case_id=case_id,
             sequence_id=sequence_id,
         )
+        cap = int(self.settings.MEMORYMESH_DAILY_LLM_CALL_CAP)
         if outcome is not None:
             proposal, cfg, val_tag, _lat, usage, _raw = outcome
+            notices = self._format_failover_notices(
+                provider_events,
+                used_target=cfg.name,
+                daily_cap=cap,
+            )
             return DecisionOutput(
                 proposal=proposal,
                 engine="llm",
@@ -534,6 +686,7 @@ class LLMGateway:
                 prompt_version=tmpl.prompt_version,
                 token_usage=usage,
                 validation_status=val_tag,
+                failover_notices=notices,
             )
 
         fallback_proposal = self._rule_decider.decide(
@@ -541,6 +694,11 @@ class LLMGateway:
             claim=claim,
             source=source,
             candidates=candidates,
+        )
+        fallback_notices = self._format_failover_notices(
+            provider_events,
+            used_target="rule_fallback",
+            daily_cap=cap,
         )
         self._record_call(
             CallLogEntry(
@@ -559,7 +717,11 @@ class LLMGateway:
                 token_usage={},
                 cooldown_applied_seconds=0.0,
                 raw_output=None,
-                error_detail="All enabled providers failed or in cooldown.",
+                error_detail=(
+                    fallback_notices[0]
+                    if fallback_notices
+                    else "All enabled providers failed or in cooldown."
+                ),
             )
         )
         return DecisionOutput(
@@ -570,4 +732,5 @@ class LLMGateway:
             prompt_version="none",
             token_usage={},
             validation_status="fallback",
+            failover_notices=fallback_notices,
         )

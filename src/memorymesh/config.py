@@ -49,6 +49,14 @@ class Settings(BaseSettings):
     MEMORYMESH_LLM_TEMPERATURE: float = Field(default=0.0, ge=0.0, le=2.0)
     MEMORYMESH_LLM_MAX_TOKENS: int = Field(default=512, ge=64, le=8192)
     MEMORYMESH_RUNS_DIR: str = "runs"
+    MEMORYMESH_DAILY_LLM_CALL_CAP: int = Field(default=500, ge=1, le=100000)
+
+    # API surface, rate limits & demo gating (security defaults: off)
+    MEMORYMESH_ENABLE_DEMO_ENDPOINTS: bool = False
+    MEMORYMESH_ENABLE_API_DOCS: bool = False
+    MEMORYMESH_RATE_LIMIT_INGEST_PER_MIN: int = Field(default=30, ge=1, le=10000)
+    MEMORYMESH_RATE_LIMIT_QUERY_PER_MIN: int = Field(default=60, ge=1, le=10000)
+    MEMORYMESH_MAX_REQUEST_BYTES: int = Field(default=65536, ge=1024, le=1048576)
 
     # Provider 1: Google Gemini
     GEMINI_API_KEY: SecretStr | None = None

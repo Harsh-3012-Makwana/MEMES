@@ -19,10 +19,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from memorymesh.config import Settings, get_settings
+from memorymesh.config import ProviderConfig, Settings, get_settings
 from memorymesh.db.store import MemoryStore
 from memorymesh.engine.pipeline import DecisionOutput, MemoryPipeline
 from memorymesh.engine.retrieval import MemoryRetriever
+from memorymesh.eval.cache import CachedEvalGateway
+from memorymesh.llm.gateway import LLMGateway
 from memorymesh.normalize import canonical_key, normalize_claim_text, normalize_context_tags
 from memorymesh.schemas import (
     ConflictDecisionProposal,
@@ -139,7 +141,7 @@ class ClassMetrics(BaseModel):
 
 
 class BaselineComparisonRow(BaseModel):
-    """Compact summary row for comparing engines side-by-side."""
+    """Compact summary row for comparing engines and providers side-by-side."""
 
     engine_label: str
     overall_accuracy: float
@@ -149,6 +151,9 @@ class BaselineComparisonRow(BaseModel):
     candidate_recall_at_5: float | None
     temporal_query_accuracy: float | None
     p95_latency_ms: float
+    fallback_count: int = 0
+    total_tokens: int = 0
+    prompt_versions: str = "none"
 
 
 class EvalReport(BaseModel):
@@ -157,6 +162,8 @@ class EvalReport(BaseModel):
     split: str
     engine_requested: str
     provider_requested: str | None
+    model_name: str = "none"
+    prompt_versions: str = "none"
     distractors_seeded: int
     total_cases: int
     overall_accuracy: float
@@ -176,9 +183,23 @@ class EvalReport(BaseModel):
     temporal_query_accuracy: float | None
     latency_by_engine_provider: dict[str, dict[str, float]]
     slice_accuracy: dict[str, dict[str, Any]]
+    fallback_count: int = 0
+    cache_hits: int = 0
+    live_calls: int = 0
+    total_tokens: int = 0
+    skipped_reason: str | None = None
     comparison_rows: list[BaselineComparisonRow] = Field(default_factory=list)
     failures: list[CasePrediction]
     temporal_failures: list[TemporalOutcome]
+
+
+class MultiProviderEvalSuiteReport(BaseModel):
+    """Combined side-by-side report for baselines plus per-provider LLM evaluations."""
+
+    split: str
+    comparison_rows: list[BaselineComparisonRow]
+    skipped_providers: dict[str, str]
+    provider_reports: list[EvalReport]
 
 
 class AlwaysCoexistDecider:
@@ -394,11 +415,18 @@ def compute_metrics(
     split: str,
     engine_requested: str,
     provider_requested: str | None,
+    model_name: str = "none",
+    prompt_versions: str = "none",
     distractors_seeded: int = 0,
     predictions: list[CasePrediction],
     temporal_outcomes: list[TemporalOutcome],
     candidate_recall_hits: int,
     candidate_recall_total: int,
+    fallback_count: int = 0,
+    cache_hits: int = 0,
+    live_calls: int = 0,
+    total_tokens: int = 0,
+    skipped_reason: str | None = None,
 ) -> EvalReport:
     """Compute exact aggregate, per-class, is_novel-separated, and slice metrics."""
     total = len(predictions)
@@ -496,6 +524,8 @@ def compute_metrics(
         split=split,
         engine_requested=engine_requested,
         provider_requested=provider_requested,
+        model_name=model_name,
+        prompt_versions=prompt_versions,
         distractors_seeded=distractors_seeded,
         total_cases=total,
         overall_accuracy=round(overall_acc, 4),
@@ -515,6 +545,11 @@ def compute_metrics(
         temporal_query_accuracy=tq_acc,
         latency_by_engine_provider=latency_summary,
         slice_accuracy=slice_accuracy,
+        fallback_count=fallback_count,
+        cache_hits=cache_hits,
+        live_calls=live_calls,
+        total_tokens=total_tokens,
+        skipped_reason=skipped_reason,
         failures=[p for p in predictions if not p.correct],
         temporal_failures=[t for t in temporal_outcomes if not t.passed],
     )
@@ -533,6 +568,9 @@ def _to_comparison_row(label: str, report: EvalReport) -> BaselineComparisonRow:
         candidate_recall_at_5=report.candidate_recall_at_5,
         temporal_query_accuracy=report.temporal_query_accuracy,
         p95_latency_ms=max(all_lats) if all_lats else 0.0,
+        fallback_count=report.fallback_count,
+        total_tokens=report.total_tokens,
+        prompt_versions=report.prompt_versions,
     )
 
 
@@ -545,15 +583,51 @@ def evaluate_cases(
     settings: Settings | None = None,
     distractors: list[DistractorMemory] | None = None,
     include_always_coexist: bool = False,
+    gateway: LLMGateway | None = None,
+    runs_dir: Path | None = None,
+    use_cache: bool = True,
+    replay_only: bool = False,
+    sleep_seconds: float = 1.5,
 ) -> EvalReport:
     """Execute evaluation over sequential cases in isolated per-sequence SQLite stores."""
-    if engine not in ("rule_baseline", "always_coexist"):
-        raise NotImplementedError(
-            f"Engine '{engine}' is not implemented yet; use 'rule_baseline' or 'always_coexist'."
+    if engine not in ("rule_baseline", "always_coexist", "llm"):
+        raise ValueError(
+            f"Unknown engine '{engine}'. Choose from: rule_baseline, always_coexist, llm."
         )
 
     resolved_settings = settings or get_settings()
     resolved_distractors = distractors if distractors is not None else load_distractors()
+    resolved_runs_dir = runs_dir or Path(resolved_settings.MEMORYMESH_RUNS_DIR)
+
+    cached_gw: CachedEvalGateway | None = None
+    model_name = "none"
+    prompt_versions = "none"
+    if engine == "llm":
+        active_gw = gateway or LLMGateway(
+            settings=resolved_settings,
+            preferred_provider=provider,
+            allow_failover=(provider is None),
+            runs_dir=resolved_runs_dir,
+            run_id=f"eval_{split}_{provider or 'chain'}",
+        )
+        prov_label = provider or "failover_chain"
+        if provider is not None:
+            matched = [p for p in resolved_settings.get_provider_registry() if p.name == provider]
+            model_name = matched[0].model if matched and matched[0].model else "unset"
+        else:
+            model_name = "priority_chain"
+        prompt_versions = f"{active_gw.extract_prompt_name}+{active_gw.decide_prompt_name}"
+        cached_gw = CachedEvalGateway(
+            gateway=active_gw,
+            split=split,
+            provider_name=prov_label,
+            model_name=model_name,
+            runs_dir=resolved_runs_dir,
+            use_cache=use_cache,
+            replay_only=replay_only,
+            sleep_seconds=sleep_seconds,
+        )
+
     grouped: dict[str, list[EvalCase]] = defaultdict(list)
     for case in cases:
         grouped[case.sequence_id].append(case)
@@ -564,15 +638,24 @@ def evaluate_cases(
     recall_total = 0
 
     for seq_id, seq_cases in grouped.items():
+        if cached_gw is not None and cached_gw.abort_reason is not None:
+            break
         ordered_cases = sorted(seq_cases, key=lambda c: c.step)
         with MemoryStore(":memory:") as store:
             _seed_distractors(store, namespace=seq_id, distractors=resolved_distractors)
             decider = AlwaysCoexistDecider() if engine == "always_coexist" else None
-            pipeline = MemoryPipeline(store, settings=resolved_settings, decider=decider)
+            pipeline = MemoryPipeline(
+                store,
+                settings=resolved_settings,
+                extractor=cached_gw,
+                decider=cached_gw or decider,
+            )
             retriever = MemoryRetriever(store)
             case_to_mem_id: dict[str, str] = {}
 
             for idx, case in enumerate(ordered_cases):
+                if cached_gw is not None and cached_gw.abort_reason is not None:
+                    break
                 ingested_at = f"2026-12-01T10:{idx:02d}:00Z"
 
                 if case.expected_candidate_refs:
@@ -607,6 +690,8 @@ def evaluate_cases(
                     context_tags=case.context_tags,
                     ingested_at=ingested_at,
                     mirror_naive=False,
+                    case_id=case.id,
+                    sequence_id=seq_id,
                 )
                 wall_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
 
@@ -690,17 +775,30 @@ def evaluate_cases(
                         )
                     )
 
+    stats = cached_gw.stats() if cached_gw is not None else None
     report = compute_metrics(
         split=split,
         engine_requested=engine,
         provider_requested=provider,
+        model_name=model_name,
+        prompt_versions=prompt_versions,
         distractors_seeded=len(resolved_distractors),
         predictions=predictions,
         temporal_outcomes=temporal_outcomes,
         candidate_recall_hits=recall_hits,
         candidate_recall_total=recall_total,
+        fallback_count=stats.fallback_count if stats else 0,
+        cache_hits=stats.cache_hits if stats else 0,
+        live_calls=stats.live_calls if stats else 0,
+        total_tokens=stats.total_tokens if stats else 0,
+        skipped_reason=cached_gw.abort_reason if cached_gw else None,
     )
 
+    label = (
+        f"llm:{provider} ({model_name})"
+        if engine == "llm" and provider
+        else ("llm:chain" if engine == "llm" else engine)
+    )
     if include_always_coexist and engine != "always_coexist":
         trivial_report = evaluate_cases(
             cases=cases,
@@ -710,74 +808,172 @@ def evaluate_cases(
             distractors=resolved_distractors,
             include_always_coexist=False,
         )
-        report.comparison_rows = [
-            _to_comparison_row("always_coexist (trivial)", trivial_report),
-            _to_comparison_row(engine, report),
-        ]
+        rows = [_to_comparison_row("always_coexist (trivial)", trivial_report)]
+        if engine == "llm":
+            rule_report = evaluate_cases(
+                cases=cases,
+                split=split,
+                engine="rule_baseline",
+                settings=resolved_settings,
+                distractors=resolved_distractors,
+                include_always_coexist=False,
+            )
+            rows.append(_to_comparison_row("rule_baseline", rule_report))
+        rows.append(_to_comparison_row(label, report))
+        report.comparison_rows = rows
     else:
-        report.comparison_rows = [_to_comparison_row(engine, report)]
+        report.comparison_rows = [_to_comparison_row(label, report)]
 
     return report
 
 
+def _check_provider_eligibility(cfg: ProviderConfig, settings: Settings) -> tuple[bool, str | None]:
+    if not cfg.enabled:
+        return False, "disabled in config/.env"
+    if not cfg.model.strip():
+        return False, "model unset in config/.env"
+    if settings.get_secret_value(cfg.api_key_env_var) is None:
+        return False, f"API key ({cfg.api_key_env_var}) absent"
+    return True, None
+
+
+def evaluate_multi_provider_suite(
+    *,
+    cases: list[EvalCase],
+    split: str,
+    providers: list[str] | None = None,
+    settings: Settings | None = None,
+    distractors: list[DistractorMemory] | None = None,
+    runs_dir: Path | None = None,
+    use_cache: bool = True,
+    replay_only: bool = False,
+    sleep_seconds: float = 1.5,
+) -> MultiProviderEvalSuiteReport:
+    """Evaluate always_coexist, rule_baseline, and each configured provider sequentially."""
+    resolved_settings = settings or get_settings()
+    resolved_distractors = distractors if distractors is not None else load_distractors()
+
+    trivial = evaluate_cases(
+        cases=cases,
+        split=split,
+        engine="always_coexist",
+        settings=resolved_settings,
+        distractors=resolved_distractors,
+        include_always_coexist=False,
+    )
+    rule = evaluate_cases(
+        cases=cases,
+        split=split,
+        engine="rule_baseline",
+        settings=resolved_settings,
+        distractors=resolved_distractors,
+        include_always_coexist=False,
+    )
+    rows: list[BaselineComparisonRow] = [
+        _to_comparison_row("always_coexist (trivial)", trivial),
+        _to_comparison_row("rule_baseline", rule),
+    ]
+
+    registry = resolved_settings.get_provider_registry()
+    if providers:
+        wanted = set(providers)
+        registry = [p for p in registry if p.name in wanted]
+
+    skipped: dict[str, str] = {}
+    provider_reports: list[EvalReport] = []
+
+    for cfg in registry:
+        eligible, reason = _check_provider_eligibility(cfg, resolved_settings)
+        if not eligible:
+            skipped[cfg.name] = reason or "ineligible"
+            continue
+
+        rep = evaluate_cases(
+            cases=cases,
+            split=split,
+            engine="llm",
+            provider=cfg.name,
+            settings=resolved_settings,
+            distractors=resolved_distractors,
+            include_always_coexist=False,
+            runs_dir=runs_dir,
+            use_cache=use_cache,
+            replay_only=replay_only,
+            sleep_seconds=sleep_seconds,
+        )
+        if rep.skipped_reason is not None:
+            skipped[cfg.name] = f"rejected during run ({rep.skipped_reason})"
+            continue
+        provider_reports.append(rep)
+        rows.append(_to_comparison_row(f"llm:{cfg.name} ({cfg.model})", rep))
+
+    return MultiProviderEvalSuiteReport(
+        split=split,
+        comparison_rows=rows,
+        skipped_providers=skipped,
+        provider_reports=provider_reports,
+    )
+
+
+def _format_comparison_table(rows: list[BaselineComparisonRow]) -> list[str]:
+    lines = [
+        "## Engine & Provider Comparison",
+        (
+            "| Engine / Provider | Accuracy | Macro-F1 (non-novel) | COEXIST F1 "
+            "| Novel Acc | Recall@5 | Temporal Acc | p95 (ms) | Fallbacks | Tokens | Prompts |"
+        ),
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
+    ]
+    for r in rows:
+        r5 = f"{r.candidate_recall_at_5:.4f}" if r.candidate_recall_at_5 is not None else "n/a"
+        ta = f"{r.temporal_query_accuracy:.4f}" if r.temporal_query_accuracy is not None else "n/a"
+        lines.append(
+            f"| {r.engine_label} | {r.overall_accuracy:.4f} | {r.macro_f1:.4f} | "
+            f"{r.coexist_non_novel_f1:.4f} | {r.novel_accuracy:.4f} | {r5} | {ta} | "
+            f"{r.p95_latency_ms:.1f} | {r.fallback_count} | {r.total_tokens} | "
+            f"{r.prompt_versions} |"
+        )
+    return lines
+
+
 def format_report_markdown(report: EvalReport) -> str:
-    """Format evaluation metrics, baseline comparison, confusion matrix, and failures."""
+    """Format single-engine evaluation metrics, confusion matrix, and failures."""
+    prov = report.provider_requested or "none"
     lines: list[str] = [
         (
             f"# MemoryMesh Eval Report (split={report.split}, engine={report.engine_requested}, "
-            f"distractors_per_seq={report.distractors_seeded})"
+            f"provider={prov}, distractors={report.distractors_seeded})"
         ),
         "",
-        "## Baseline Comparison",
+        *_format_comparison_table(report.comparison_rows),
+        "",
+        f"- **Total cases**: {report.total_cases}",
+        f"- **Prompt versions**: {report.prompt_versions}",
+        f"- **Overall accuracy**: {report.overall_accuracy:.4f}",
+        f"- **Macro-F1 (COEXIST on `is_novel=false` only)**: {report.macro_f1:.4f}",
+        f"- **Macro-F1 (all cases)**: {report.macro_f1_all_cases:.4f}",
         (
-            "| Engine | Accuracy | Macro-F1 (non-novel COEXIST) | COEXIST (non-novel) F1 "
-            "| Novel Acc | Recall@5 | Temporal Acc | p95 Latency (ms) |"
+            f"- **Novel-fact accuracy (`is_novel=true`)**: "
+            f"{report.novel_correct}/{report.novel_total} ({report.novel_accuracy:.4f})"
         ),
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        (
+            f"- **Candidate recall@5**: {report.candidate_recall_hits}/"
+            f"{report.candidate_recall_total} ({report.candidate_recall_at_5})"
+        ),
+        (
+            f"- **Temporal query correctness**: {report.temporal_queries_passed}/"
+            f"{report.temporal_queries_total} ({report.temporal_query_accuracy})"
+        ),
+        (
+            f"- **LLM Calls / Cache Hits / Fallbacks / Tokens**: "
+            f"{report.live_calls} / {report.cache_hits} / {report.fallback_count} / "
+            f"{report.total_tokens}"
+        ),
+        "",
+        "## Per-Class Metrics (COEXIST scored on `is_novel=false` only)",
+        "| Class | Precision | Recall | F1 | Support |",
+        "| :--- | ---: | ---: | ---: | ---: |",
     ]
-    for comp_row in report.comparison_rows:
-        r5 = (
-            f"{comp_row.candidate_recall_at_5:.4f}"
-            if comp_row.candidate_recall_at_5 is not None
-            else "n/a"
-        )
-        ta = (
-            f"{comp_row.temporal_query_accuracy:.4f}"
-            if comp_row.temporal_query_accuracy is not None
-            else "n/a"
-        )
-        lines.append(
-            f"| {comp_row.engine_label} | {comp_row.overall_accuracy:.4f} | "
-            f"{comp_row.macro_f1:.4f} | {comp_row.coexist_non_novel_f1:.4f} | "
-            f"{comp_row.novel_accuracy:.4f} | {r5} | {ta} | {comp_row.p95_latency_ms:.3f} |"
-        )
-
-    lines.extend(
-        [
-            "",
-            f"- **Total cases**: {report.total_cases}",
-            f"- **Distractor memories seeded per sequence**: {report.distractors_seeded}",
-            f"- **Overall accuracy**: {report.overall_accuracy:.4f}",
-            f"- **Macro-F1 (COEXIST on `is_novel=false` only)**: {report.macro_f1:.4f}",
-            f"- **Macro-F1 (all cases)**: {report.macro_f1_all_cases:.4f}",
-            (
-                f"- **Novel-fact accuracy (`is_novel=true`)**: "
-                f"{report.novel_correct}/{report.novel_total} ({report.novel_accuracy:.4f})"
-            ),
-            (
-                f"- **Candidate recall@5**: {report.candidate_recall_hits}/"
-                f"{report.candidate_recall_total} ({report.candidate_recall_at_5})"
-            ),
-            (
-                f"- **Temporal query correctness**: {report.temporal_queries_passed}/"
-                f"{report.temporal_queries_total} ({report.temporal_query_accuracy})"
-            ),
-            "",
-            "## Per-Class Metrics (COEXIST scored on `is_novel=false` only)",
-            "| Class | Precision | Recall | F1 | Support |",
-            "| :--- | ---: | ---: | ---: | ---: |",
-        ]
-    )
     for label in DECISION_LABELS:
         m = report.per_class[label]
         label_note = "COEXIST (non-novel)" if label == "COEXIST" else label
@@ -844,23 +1040,82 @@ def format_report_markdown(report: EvalReport) -> str:
     return "\n".join(lines)
 
 
+def format_suite_report_markdown(suite: MultiProviderEvalSuiteReport) -> str:
+    """Format multi-provider comparison report including skipped providers and failures."""
+    lines: list[str] = [
+        f"# MemoryMesh Multi-Provider Eval Suite (split={suite.split})",
+        "",
+        *_format_comparison_table(suite.comparison_rows),
+        "",
+    ]
+    if suite.skipped_providers:
+        lines.append("## Skipped / Rejected Providers")
+        for pname, reason in suite.skipped_providers.items():
+            lines.append(f"- **{pname}**: {reason}")
+        lines.append("")
+
+    for rep in suite.provider_reports:
+        lines.append(f"---\n\n{format_report_markdown(rep)}")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for MemoryMesh evaluation harness."""
     parser = argparse.ArgumentParser(description="Run MemoryMesh evaluation harness.")
     parser.add_argument("--split", choices=["dev", "test"], default="dev")
-    parser.add_argument("--engine", default="rule_baseline")
-    parser.add_argument("--provider", default=None)
+    parser.add_argument(
+        "--engine",
+        choices=["rule_baseline", "always_coexist", "llm"],
+        default="rule_baseline",
+    )
+    parser.add_argument("--provider", default=None, help="Single provider name for --engine llm.")
+    parser.add_argument(
+        "--providers",
+        default=None,
+        help="Comma-separated provider names for multi-provider --engine llm suite.",
+    )
+    parser.add_argument("--sleep-seconds", type=float, default=1.5)
+    parser.add_argument("--max-tokens", type=int, default=None)
+    parser.add_argument("--no-cache", action="store_true")
+    parser.add_argument("--replay-only", action="store_true")
     parser.add_argument("--json-out", type=Path, default=None)
     parser.add_argument("--allow-frozen-test", action="store_true")
     args = parser.parse_args(argv)
 
+    settings = get_settings()
+    if args.max_tokens is not None:
+        settings = settings.model_copy(update={"MEMORYMESH_LLM_MAX_TOKENS": args.max_tokens})
+
     cases = load_eval_cases(args.split, allow_frozen_test=args.allow_frozen_test)
+    if args.engine == "llm" and args.provider is None:
+        provider_list = (
+            [p.strip() for p in args.providers.split(",") if p.strip()] if args.providers else None
+        )
+        suite = evaluate_multi_provider_suite(
+            cases=cases,
+            split=args.split,
+            providers=provider_list,
+            settings=settings,
+            use_cache=not args.no_cache,
+            replay_only=args.replay_only,
+            sleep_seconds=args.sleep_seconds,
+        )
+        print(format_suite_report_markdown(suite))
+        if args.json_out is not None:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(json.dumps(suite.model_dump(), indent=2), encoding="utf-8")
+        return 0
+
     report = evaluate_cases(
         cases=cases,
         split=args.split,
         engine=args.engine,
         provider=args.provider,
+        settings=settings,
         include_always_coexist=True,
+        use_cache=not args.no_cache,
+        replay_only=args.replay_only,
+        sleep_seconds=args.sleep_seconds,
     )
     print(format_report_markdown(report))
     if args.json_out is not None:

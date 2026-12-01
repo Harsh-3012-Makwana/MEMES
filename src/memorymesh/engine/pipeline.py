@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Protocol
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from memorymesh.config import Settings, get_settings
 from memorymesh.db.store import MemoryStore
@@ -25,6 +26,9 @@ from memorymesh.schemas import (
     SourceInput,
 )
 
+if TYPE_CHECKING:
+    from memorymesh.llm.gateway import LLMGateway
+
 
 @dataclass(frozen=True)
 class ExtractionOutput:
@@ -36,6 +40,7 @@ class ExtractionOutput:
     model_version: str
     prompt_version: str
     token_usage: dict[str, int]
+    failover_notices: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -49,6 +54,7 @@ class DecisionOutput:
     prompt_version: str
     token_usage: dict[str, int]
     validation_status: str = "valid"
+    failover_notices: tuple[str, ...] = ()
 
 
 class ClaimExtractor(Protocol):
@@ -148,15 +154,62 @@ class MemoryPipeline:
         store: MemoryStore,
         *,
         settings: Settings | None = None,
+        gateway: LLMGateway | None = None,
         extractor: ClaimExtractor | None = None,
         decider: ConflictDecider | None = None,
     ) -> None:
         self.store = store
         self.settings = settings or get_settings()
-        self.extractor: ClaimExtractor = extractor or DefaultRuleExtractorAdapter()
-        self.decider: ConflictDecider = decider or DefaultRuleDeciderAdapter()
+        self.gateway = gateway
+        if extractor is not None:
+            self.extractor: ClaimExtractor = extractor
+        elif gateway is not None:
+            self.extractor = gateway
+        else:
+            self.extractor = DefaultRuleExtractorAdapter()
 
-    def ingest(self, request: IngestRequest, *, ingested_at: str | None = None) -> IngestResponse:
+        if decider is not None:
+            self.decider: ConflictDecider = decider
+        elif gateway is not None:
+            self.decider = gateway
+        else:
+            self.decider = DefaultRuleDeciderAdapter()
+
+    @classmethod
+    def from_settings(
+        cls,
+        store: MemoryStore,
+        *,
+        settings: Settings | None = None,
+        engine: Literal["rule_baseline", "llm"] = "llm",
+        preferred_provider: str | None = None,
+        allow_failover: bool = True,
+        runs_dir: Path | str | None = None,
+        run_id: str | None = None,
+    ) -> MemoryPipeline:
+        """Construct a pipeline configured for either deterministic rules or LLMGateway."""
+        resolved_settings = settings or get_settings()
+        if engine == "rule_baseline":
+            return cls(store, settings=resolved_settings)
+        from memorymesh.llm.gateway import LLMGateway
+
+        gateway = LLMGateway(
+            settings=resolved_settings,
+            preferred_provider=preferred_provider,
+            allow_failover=allow_failover,
+            runs_dir=runs_dir,
+            run_id=run_id,
+        )
+        return cls(store, settings=resolved_settings, gateway=gateway)
+
+    def ingest(
+        self,
+        request: IngestRequest,
+        *,
+        ingested_at: str | None = None,
+        case_id: str | None = None,
+        sequence_id: str | None = None,
+    ) -> IngestResponse:
         """Process a single incoming statement end-to-end inside an ACID SQLite write."""
         start_ns = time.perf_counter_ns()
         ts = ingested_at or utc_now_iso()
@@ -194,11 +247,20 @@ class MemoryPipeline:
                 decision_event=plan.decision_event,
             )
 
-        ext_out = self.extractor.extract_with_meta(
-            request.text,
-            explicit_valid_from=request.valid_from,
-            explicit_context=request.context_tags,
-        )
+        if self.gateway is not None and self.extractor is self.gateway:
+            ext_out = self.gateway.extract_with_meta(
+                request.text,
+                explicit_valid_from=request.valid_from,
+                explicit_context=request.context_tags,
+                case_id=case_id,
+                sequence_id=sequence_id,
+            )
+        else:
+            ext_out = self.extractor.extract_with_meta(
+                request.text,
+                explicit_valid_from=request.valid_from,
+                explicit_context=request.context_tags,
+            )
         claim = ext_out.claim
 
         candidates = self.store.find_candidates(
@@ -213,12 +275,22 @@ class MemoryPipeline:
             c.id: src_trust_by_src_id.get(c.source_id, c.confidence) for c in candidates
         }
 
-        dec_out = self.decider.decide_with_meta(
-            raw_text=request.text,
-            claim=claim,
-            source=request.source,
-            candidates=candidates,
-        )
+        if self.gateway is not None and self.decider is self.gateway:
+            dec_out = self.gateway.decide_with_meta(
+                raw_text=request.text,
+                claim=claim,
+                source=request.source,
+                candidates=candidates,
+                case_id=case_id,
+                sequence_id=sequence_id,
+            )
+        else:
+            dec_out = self.decider.decide_with_meta(
+                raw_text=request.text,
+                claim=claim,
+                source=request.source,
+                candidates=candidates,
+            )
 
         merged_tokens: dict[str, int] = {}
         for k, v in ext_out.token_usage.items():
@@ -252,13 +324,31 @@ class MemoryPipeline:
             validation_status=dec_out.validation_status,
         )
 
-        return self.store.apply_decision_transaction(
+        raw_notices = list(dict.fromkeys([*ext_out.failover_notices, *dec_out.failover_notices]))
+        failed_providers = {
+            n.split(" ", 2)[1]
+            for n in ext_out.failover_notices
+            if n.startswith("Provider ") and " failed (" in n
+        }
+        merged_notices = [
+            n
+            for n in raw_notices
+            if not (
+                n.startswith("Provider ")
+                and " skipped (cooldown)," in n
+                and n.split(" ", 2)[1] in failed_providers
+            )
+        ]
+        response = self.store.apply_decision_transaction(
             namespace=request.namespace,
             new_memory=plan.new_memory,
             updates=plan.updates,
             edges=plan.edges,
             decision_event=plan.decision_event,
         )
+        if merged_notices:
+            return response.model_copy(update={"failover_notices": merged_notices})
+        return response
 
     def ingest_text(
         self,
@@ -270,6 +360,8 @@ class MemoryPipeline:
         context_tags: dict[str, str] | None = None,
         ingested_at: str | None = None,
         mirror_naive: bool = True,
+        case_id: str | None = None,
+        sequence_id: str | None = None,
     ) -> IngestResponse:
         """Convenience wrapper for direct string ingestion in tests and eval scripts."""
         req = IngestRequest.model_construct(
@@ -281,4 +373,9 @@ class MemoryPipeline:
             context_tags=context_tags or {},
             mirror_naive=mirror_naive,
         )
-        return self.ingest(req, ingested_at=ingested_at)
+        return self.ingest(
+            req,
+            ingested_at=ingested_at,
+            case_id=case_id,
+            sequence_id=sequence_id,
+        )
