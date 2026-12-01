@@ -1,0 +1,115 @@
+MEMORYMESH — PROJECT IDEA AND REQUIREMENTS
+
+WHAT IS MEMORYMESH?
+
+MemoryMesh is a long-term memory system for AI agents.
+
+AI systems often save information and retrieve it later. But information
+can change, become outdated, contradict other information, or only be
+true in a particular situation.
+
+MemoryMesh aims to make AI memory smarter. Instead of blindly saving
+every new statement, it checks the new information against existing
+memories and decides what should happen.
+
+THE FOUR POSSIBLE DECISIONS
+
+1.  REPLACE Use the new information instead of the old information when
+    it genuinely supersedes it. Keep the old information as historical
+    memory rather than deleting it.
+
+2.  MODIFY Update an existing memory when the new information changes or
+    adds to it.
+
+3.  COEXIST Keep both memories when they can both be true in different
+    contexts, situations, or time periods.
+
+4.  REJECT Do not add the new information when it is unsupported,
+    unreliable, invalid, or not suitable to store.
+
+SIMPLE EXAMPLE
+
+First, the system is told: “Server A uses Python 3.10.”
+
+Later, it is told: “Server A migrated to Python 3.12.”
+
+MemoryMesh should understand that these statements describe a change
+over time.
+
+It should preserve Python 3.10 as the previous version and record Python
+3.12 as the current version, using the available dates and evidence.
+
+If someone asks: “Which Python version does Server A currently use?” The
+answer should be Python 3.12.
+
+If someone asks: “Which version did Server A use before?” The answer
+should be Python 3.10.
+
+WHAT THE PROJECT SHOULD MAINTAIN
+
+-   Temporal validity: when a memory was true, and whether it is still
+    true.
+-   Source provenance: where each memory came from.
+-   Confidence: how reliable or certain the information is.
+-   Contradictions: which memories disagree and why.
+-   Context: the situation in which a memory is valid.
+-   Dependencies and relationships: how memories are connected to one
+    another.
+
+EXPECTED PROJECT OUTPUT
+
+-   A memory graph showing memories and their relationships.
+-   A contradiction detection and resolution system.
+-   A temporal reasoning system.
+-   A provenance tracker showing the source of information.
+-   Context-aware memory retrieval.
+-   A working demonstration using intentionally conflicting information.
+
+PROJECT RULES AND SUBMISSION REQUIREMENTS
+
+The project must be original and relevant to the selected hackathon
+challenge.
+
+The submission should clearly explain: - The problem being addressed. -
+The target users or stakeholders. - The proposed solution. - The key
+features. - The technical implementation. - The technologies and
+frameworks used. - The architecture or workflow. - The practical value
+and potential impact. - A working demonstration, wherever applicable.
+
+USE OF THIRD-PARTY TECHNOLOGY
+
+Public APIs, SDKs, open-source libraries, frameworks, cloud services, AI
+models, and AI developer tools are allowed.
+
+The participant is responsible for understanding the project and must
+disclose significant third-party technologies, APIs, models, datasets,
+and services used.
+
+ORIGINALITY AND HONESTY
+
+-   Submit work that is original.
+-   Do not copy another participant’s project.
+-   Do not present someone else’s work as your own.
+-   Disclose previously developed work if it is reused.
+-   Do not fabricate results, metrics, or demonstrations.
+-   Be prepared to explain and verify the implementation.
+
+SUBMISSION
+
+The stated submission deadline is 6 December 2026.
+
+The submission may require: - Participant and registration details. -
+Selected track. - Project title and problem statement. - Solution
+overview and key features. - Technology stack. - Technical architecture
+or workflow. - Source-code repository. - Live demonstration, where
+applicable. - Demo video and project documentation. - AI, model, and
+dataset details, where applicable.
+
+After the deadline, changes may not be permitted unless the organizers
+announce otherwise.
+
+IN ONE SENTENCE
+
+MemoryMesh is an AI memory system that understands when information
+changes, detects conflicts, preserves history and sources, and retrieves
+the right information for the right time and context.

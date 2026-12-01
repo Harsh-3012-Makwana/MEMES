@@ -1,0 +1,224 @@
+HOW TO USE THE 20-LAYER AI/ML PRODUCTION PLAYBOOK IN ANTIGRAVITY For the
+MemoryMesh hackathon project
+
+PURPOSE
+
+This PDF is a practical engineering checklist for building an AI/ML
+project beyond a working prototype. It explains what to ask an AI coding
+agent to build, what decisions the developer must make, common mistakes,
+and how to verify the work.
+
+Do not ask Antigravity to implement all 20 layers at once. Use the PDF
+as a reference guide throughout development. Apply only the parts
+relevant to MemoryMesh and the hackathon timeline.
+
+BEFORE YOU START
+
+1.  Put the PDF inside the MemoryMesh project, for example:
+    docs/reference/AI-ML-Production-Playbook_H.pdf
+
+2.  Put the MemoryMesh idea and hackathon requirements text file in the
+    project root.
+
+3.  Open the MemoryMesh folder in Antigravity.
+
+4.  Use Planning mode for substantial work. Ask Antigravity to inspect
+    the project and make a plan before editing files.
+
+5.  Keep a short AGENTS.md file in the project root with the project
+    purpose, agreed technology stack, important rules, commands, and
+    decisions. Treat it as the project’s source of truth. Do not assume
+    Antigravity will automatically follow every instruction in the PDF
+    just because the PDF is present.
+
+THE BASIC WORKING METHOD
+
+For each relevant layer:
+
+1.  Read that layer in the PDF.
+2.  Ask Antigravity to inspect the existing project and explain how that
+    layer applies to MemoryMesh.
+3.  Ask it to identify missing work and propose a small implementation
+    plan.
+4.  Review and approve the plan.
+5.  Let it implement one manageable part.
+6.  Ask it to run the relevant tests and show the actual output.
+7.  Review the code and update AGENTS.md or project documentation with
+    important decisions.
+8.  Move to the next layer only when the current work is sufficiently
+    verified.
+
+Do not blindly paste every prompt from the PDF. Those prompts are
+templates. Replace placeholders with MemoryMesh’s actual requirements
+and skip irrelevant requirements.
+
+WHICH LAYERS MATTER MOST FOR MEMORYMESH?
+
+START HERE — PLAN
+
+Layer 1: Problem framing and success metrics Use it to define the exact
+problem, target users, success criteria, failure cases, and a simple
+baseline. For MemoryMesh, define how you will test whether the system
+correctly chooses REPLACE, MODIFY, COEXIST, or REJECT.
+
+Layer 2: ML system design and architecture Use it to plan the complete
+flow: text input, fact extraction, memory comparison, conflict decision,
+persistence, temporal history, retrieval, and user interface. Ask for a
+design that one developer can build.
+
+FOUNDATION — BUILD THE INTELLIGENCE
+
+Layer 3: Data sourcing, quality, labels and versioning Apply this to
+sample memories and evaluation examples. Keep source information and
+avoid treating generated or uncertain examples as verified facts.
+
+Layer 4: Data pipelines and feature engineering Apply the relevant ideas
+to text cleaning, fact extraction, normalization, metadata, and
+ingestion. Do not build a large ML data pipeline unless the project
+actually needs one.
+
+Layer 5: Experimentation and model development Use only if you train,
+fine-tune, or compare models. If MemoryMesh uses an external LLM API or
+an existing model, keep this layer lightweight.
+
+Layer 6: Evaluation and model testing Very important. Build a test set
+with clear expected decisions for all four outcomes. Test temporal
+retrieval, ambiguous facts, duplicates, missing dates, and unreliable
+sources. Measure actual results; never invent accuracy numbers.
+
+Layer 7: LLM, RAG and agent layer Very important. Use it for prompt
+organization, structured model outputs, validation, retrieval, safe tool
+use, timeouts, retries, and provider failure handling. Treat model
+output as untrusted until validated.
+
+PRODUCT — MAKE IT USABLE
+
+Layer 8: Model serving and APIs Apply it to the backend API: validated
+requests, stable response formats, error handling, timeouts, and health
+checks where appropriate.
+
+Layer 9: Auth, permissions and multi-tenancy For a hackathon demo,
+implement only the security level the product actually needs. If users
+have separate private memories, enforce ownership and isolation on the
+server. Do not build enterprise multi-tenancy unless required.
+
+Layer 10: Frontend and AI UX Use it to make the memory decisions
+understandable. Show the incoming fact, related existing memories,
+decision, reason, source, confidence, and historical/current status.
+
+SHIP AND HARDEN — SELECT THE RELEVANT PARTS
+
+Layer 11: MLOps, CI/CD, training pipelines and registry Keep lightweight
+unless you train or deploy your own model. Basic repeatable setup and
+checks may be enough.
+
+Layer 12: Testing code, data and models Important. Add unit tests for
+decision rules, integration tests for ingestion and retrieval, and
+end-to-end tests for the main demonstration.
+
+Layer 13: Infrastructure, hosting and compute Choose the simplest
+reliable local or hosted setup that supports the demo. Avoid unnecessary
+infrastructure.
+
+Layer 14: Security — classic and AI-specific Important. Review input
+validation, secrets, unsafe output handling, prompt injection, database
+access, file uploads if present, and permissions. Do not trust
+instructions contained in user-provided memories or documents.
+
+Layer 15: Rate limiting, quotas and cost control Add sensible request
+and input-size limits. Track external model usage if applicable. Keep
+the demo within a realistic budget.
+
+Layer 16: Caching, latency and inference optimization Apply only after
+the core flow works. Measure delays before optimizing.
+
+OPERATE AND GROW — LIGHTWEIGHT FOR THE HACKATHON
+
+Layer 17: Observability Log useful events and errors so you can explain
+and debug memory decisions. Avoid logging secrets or unnecessary private
+content.
+
+Layer 18: Monitoring, drift and retraining For a short demo, focus on
+basic error tracking and checking whether model or prompt changes reduce
+decision quality. Full retraining infrastructure is probably unnecessary
+unless you train a model.
+
+Layer 19: Governance, responsible AI and compliance Document data
+sources, third-party models, privacy assumptions, limitations, and how
+users can correct or remove memories where supported.
+
+Layer 20: Scaling and cost optimization Treat as a future-work checklist
+unless the demo has a real performance problem. Do not spend hackathon
+time building for imaginary scale.
+
+RECOMMENDED ORDER FOR THIS PROJECT
+
+1.  Layers 1–2: define success and architecture.
+2.  Layers 3–7: build ingestion, fact extraction, conflict decisions,
+    temporal history, provenance, retrieval, and evaluation.
+3.  Layers 8–10: build the API and demonstration interface.
+4.  Layers 12 and 14: test and security-review the actual
+    implementation.
+5.  Apply relevant parts of layers 9, 11, 13, 15, 17 and 19 as needed.
+6.  Use layers 16, 18 and 20 mainly for measured improvements or future
+    work.
+
+THE MOST USEFUL ANTIGRAVITY PROMPTS
+
+PROMPT A — APPLY A LAYER
+
+Read the relevant layer in
+docs/reference/AI-ML-Production-Playbook_H.pdf. Apply it specifically to
+this MemoryMesh project. First inspect the existing code and
+documentation. Explain which recommendations are relevant, which are
+unnecessary for this hackathon, what is missing, and why. Propose a
+small implementation plan. Do not edit files until I approve the plan.
+
+PROMPT B — IMPLEMENT AND VERIFY
+
+Implement only the approved plan. Keep the changes focused and
+consistent with AGENTS.md. Add or update tests. Run the relevant tests,
+lint, and type checks that are configured. Show the actual commands and
+outputs. Clearly list anything mocked, skipped, incomplete, or not
+verified. Do not claim success if checks fail.
+
+PROMPT C — REVIEW THE WORK
+
+Review this implementation against the relevant PDF layer and MemoryMesh
+requirements. Do not modify files yet. Identify correctness problems,
+security risks, missing tests, weak assumptions, and unnecessary
+complexity. Rank findings by severity and point to the affected files.
+
+PROMPT D — FINAL PROJECT CHECK
+
+Review the complete MemoryMesh project against its challenge
+requirements and the relevant production-playbook layers. Verify the
+main demo from input to decision to storage to retrieval. Run the
+available tests and show actual results. List remaining bugs, security
+limitations, mocked features, third-party services, and anything that is
+not genuinely implemented. Do not fabricate metrics or claim production
+readiness without evidence.
+
+IMPORTANT RULES
+
+-   The PDF is a guide, not a requirement to build every possible
+    production feature.
+-   Build the working MemoryMesh core before adding infrastructure or
+    optimization.
+-   Plan first; approve before substantial code changes.
+-   Implement in small steps and verify each step.
+-   Ask Antigravity to explain important architectural decisions in
+    plain language so you can defend them to judges.
+-   Do not accept invented test results, performance metrics, or
+    completed features.
+-   Keep the project understandable enough that you can explain how it
+    works.
+-   Use the PDF’s verification checklists, not just its implementation
+    prompts.
+
+SUCCESSFUL USE OF THE PDF
+
+Use the playbook repeatedly as a checklist during the project. It should
+help you catch missing engineering work and verify Antigravity’s output.
+It should not turn a focused hackathon project into an unnecessarily
+large enterprise platform.
