@@ -10,13 +10,42 @@ import httpx
 from google import genai
 from google.genai import errors, types
 
-from memorymesh.config import ProviderConfig
+from memorymesh.config import ProviderConfig, ReasoningEffort
 from memorymesh.llm.base import (
     AdapterResult,
     ProviderRequestError,
     parse_retry_after_seconds,
     redact_secret,
 )
+
+
+def _build_thinking_config(effort: ReasoningEffort | None) -> types.ThinkingConfig | None:
+    if effort is None:
+        return None
+    mapping: dict[str, types.ThinkingLevel] = {
+        "minimal": types.ThinkingLevel.MINIMAL,
+        "low": types.ThinkingLevel.LOW,
+        "medium": types.ThinkingLevel.MEDIUM,
+        "high": types.ThinkingLevel.HIGH,
+    }
+    if effort in mapping:
+        return types.ThinkingConfig(thinking_level=mapping[effort])
+    if effort == "none":
+        return types.ThinkingConfig(thinking_budget=0)
+    return None
+
+
+def _has_max_tokens_finish_reason(response: Any) -> bool:
+    candidates = getattr(response, "candidates", None)
+    if not candidates:
+        return False
+    for cand in candidates:
+        reason = getattr(cand, "finish_reason", None)
+        if reason is None:
+            continue
+        if reason == types.FinishReason.MAX_TOKENS or str(reason).endswith("MAX_TOKENS"):
+            return True
+    return False
 
 
 def _split_messages(messages: list[dict[str, str]]) -> tuple[str | None, list[types.Content]]:
@@ -81,16 +110,22 @@ class GeminiAdapter:
         """Generate a single JSON response from Gemini."""
         system_instruction, contents = _split_messages(messages)
         timeout_ms = max(1000, int(timeout_seconds * 1000))
-        config = types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            temperature=temperature,
-            max_output_tokens=max_tokens,
-            response_mime_type="application/json",
-            http_options=types.HttpOptions(
-                timeout=timeout_ms,
-                retry_options=types.HttpRetryOptions(attempts=1),
-            ),
-        )
+        thinking_cfg = _build_thinking_config(provider.reasoning_effort)
+
+        def _make_config(tc: types.ThinkingConfig | None) -> types.GenerateContentConfig:
+            kwargs: dict[str, Any] = {
+                "system_instruction": system_instruction,
+                "temperature": temperature,
+                "max_output_tokens": max_tokens,
+                "response_mime_type": "application/json",
+                "http_options": types.HttpOptions(
+                    timeout=timeout_ms,
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            }
+            if tc is not None:
+                kwargs["thinking_config"] = tc
+            return types.GenerateContentConfig(**kwargs)
 
         client = (
             self._client_factory(api_key)
@@ -100,11 +135,21 @@ class GeminiAdapter:
 
         t0 = time.perf_counter_ns()
         try:
-            response = client.models.generate_content(
-                model=provider.model,
-                contents=contents,
-                config=config,
-            )
+            try:
+                response = client.models.generate_content(
+                    model=provider.model,
+                    contents=contents,
+                    config=_make_config(thinking_cfg),
+                )
+            except errors.APIError as first_exc:
+                if getattr(first_exc, "code", None) == 400 and thinking_cfg is not None:
+                    response = client.models.generate_content(
+                        model=provider.model,
+                        contents=contents,
+                        config=_make_config(None),
+                    )
+                else:
+                    raise
         except errors.APIError as exc:
             code = getattr(exc, "code", None)
             retry_after = _extract_retry_after_from_api_error(exc)
@@ -153,12 +198,19 @@ class GeminiAdapter:
             ) from exc
 
         latency_ms = max(0, int((time.perf_counter_ns() - t0) / 1_000_000))
+        if _has_max_tokens_finish_reason(response):
+            raise ProviderRequestError(
+                provider_name=provider.name,
+                error_kind="truncated",
+                safe_message=f"{provider.name} truncated output (finish_reason=MAX_TOKENS).",
+            )
+
         raw_text = getattr(response, "text", None) or ""
         if not raw_text.strip():
             raise ProviderRequestError(
                 provider_name=provider.name,
-                error_kind="empty_response",
-                safe_message=f"{provider.name} returned empty response text.",
+                error_kind="truncated",
+                safe_message=f"{provider.name} returned empty reply (treated as truncated).",
             )
 
         return AdapterResult(

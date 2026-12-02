@@ -569,20 +569,32 @@ class MemoryStore:
         namespace: str,
         target_ids: list[str],
     ) -> list[MemoryRecord]:
-        """Return active memories that have a DEPENDS_ON edge pointing at changed memories."""
+        """Return active dependents linked to changed targets or their prior lineage."""
         if not target_ids:
             return []
         placeholders = ",".join("?" for _ in target_ids)
-        params: list[Any] = [namespace, *target_ids]
+        params: list[Any] = [namespace, *target_ids, namespace, namespace]
         rows = self._conn.execute(
             f"""
+            WITH RECURSIVE lineage(id) AS (
+                SELECT m.id
+                FROM memories m
+                WHERE m.namespace = ? AND m.id IN ({placeholders})
+                UNION
+                SELECT e.to_memory_id
+                FROM memory_edges e
+                JOIN lineage l ON e.from_memory_id = l.id
+                WHERE e.namespace = ?
+                  AND e.relation_type IN ('MODIFIES', 'SUPERSEDES')
+            )
             SELECT DISTINCT m.*
             FROM memory_edges e
+            JOIN lineage l ON e.to_memory_id = l.id
             JOIN memories m ON m.id = e.from_memory_id
             WHERE e.namespace = ?
               AND e.relation_type = 'DEPENDS_ON'
-              AND e.to_memory_id IN ({placeholders})
               AND m.status = 'active'
+              AND m.id NOT IN (SELECT id FROM lineage)
             """,
             params,
         ).fetchall()

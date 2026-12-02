@@ -24,7 +24,7 @@ from memorymesh.db.store import MemoryStore
 from memorymesh.engine.pipeline import DecisionOutput, MemoryPipeline
 from memorymesh.engine.retrieval import MemoryRetriever
 from memorymesh.eval.cache import CachedEvalGateway
-from memorymesh.llm.gateway import LLMGateway
+from memorymesh.llm.gateway import CallLogEntry, LLMGateway
 from memorymesh.normalize import canonical_key, normalize_claim_text, normalize_context_tags
 from memorymesh.schemas import (
     ConflictDecisionProposal,
@@ -89,6 +89,7 @@ class EvalCase(BaseModel):
     difficulty: Literal["easy", "hard"]
     authored_by: Literal["human", "LLM-drafted"]
     verified: bool = False
+    reviewed_by: Literal["human"] | None = None
     reason: str
 
 
@@ -144,14 +145,19 @@ class BaselineComparisonRow(BaseModel):
     """Compact summary row for comparing engines and providers side-by-side."""
 
     engine_label: str
+    cases_evaluated: int = 0
+    total_split_cases: int = 0
     overall_accuracy: float
     macro_f1: float
     coexist_non_novel_f1: float
     novel_accuracy: float
     candidate_recall_at_5: float | None
     temporal_query_accuracy: float | None
-    p95_latency_ms: float
+    p50_latency_ms: float = 0.0
+    p95_latency_ms: float = 0.0
+    live_calls: int = 0
     fallback_count: int = 0
+    error_counts: dict[str, int] = Field(default_factory=dict)
     total_tokens: int = 0
     prompt_versions: str = "none"
 
@@ -163,8 +169,11 @@ class EvalReport(BaseModel):
     engine_requested: str
     provider_requested: str | None
     model_name: str = "none"
+    max_tokens_used: int | None = None
+    reasoning_effort_used: str | None = None
     prompt_versions: str = "none"
     distractors_seeded: int
+    cases_attempted_total: int = 0
     total_cases: int
     overall_accuracy: float
     macro_f1: float
@@ -182,11 +191,14 @@ class EvalReport(BaseModel):
     temporal_queries_passed: int
     temporal_query_accuracy: float | None
     latency_by_engine_provider: dict[str, dict[str, float]]
+    successful_call_latency: dict[str, float] = Field(default_factory=dict)
     slice_accuracy: dict[str, dict[str, Any]]
     fallback_count: int = 0
     cache_hits: int = 0
     live_calls: int = 0
     total_tokens: int = 0
+    error_counts: dict[str, int] = Field(default_factory=dict)
+    error_details: list[str] = Field(default_factory=list)
     skipped_reason: str | None = None
     comparison_rows: list[BaselineComparisonRow] = Field(default_factory=list)
     failures: list[CasePrediction]
@@ -410,14 +422,67 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
     return round(sorted_vals[idx], 3)
 
 
+def _summarize_gateway_errors(
+    call_history: list[CallLogEntry],
+    provider: str | None,
+) -> tuple[dict[str, int], list[str]]:
+    counts: dict[str, int] = {
+        "401": 0,
+        "429": 0,
+        "bad_json": 0,
+        "truncated": 0,
+        "timeout": 0,
+        "other_http": 0,
+    }
+    details: list[str] = []
+    for entry in call_history:
+        if provider is not None and entry.provider != provider:
+            continue
+        key: str | None = None
+        if entry.status == "auth_error":
+            key = "401"
+        elif entry.status == "rate_limit":
+            key = "429"
+        elif entry.status in ("invalid_json", "invalid_json_retry"):
+            key = "bad_json"
+        elif entry.status in ("truncated", "truncated_retry", "empty_response"):
+            key = "truncated"
+        elif entry.status == "timeout":
+            key = "timeout"
+        elif entry.status in ("http_error", "network_error", "daily_cap_exceeded"):
+            key = "other_http"
+        if key is not None:
+            counts[key] += 1
+            details.append(
+                f"{entry.case_id or '?'} [{entry.task}#{entry.attempt_number}] "
+                f"{entry.status}: {entry.error_detail or 'error'}"
+            )
+    return counts, details
+
+
+def _sleep_for_provider(provider_name: str, base_sleep: float) -> float:
+    if base_sleep <= 0.0:
+        return 0.0
+    floors = {
+        "groq": 6.0,
+        "gemini": 4.5,
+        "openrouter": 3.2,
+        "mistral": 1.5,
+    }
+    return max(base_sleep, floors.get(provider_name, 1.5))
+
+
 def compute_metrics(
     *,
     split: str,
     engine_requested: str,
     provider_requested: str | None,
     model_name: str = "none",
+    max_tokens_used: int | None = None,
+    reasoning_effort_used: str | None = None,
     prompt_versions: str = "none",
     distractors_seeded: int = 0,
+    cases_attempted_total: int | None = None,
     predictions: list[CasePrediction],
     temporal_outcomes: list[TemporalOutcome],
     candidate_recall_hits: int,
@@ -426,6 +491,9 @@ def compute_metrics(
     cache_hits: int = 0,
     live_calls: int = 0,
     total_tokens: int = 0,
+    successful_call_latencies_ms: list[float] | None = None,
+    error_counts: dict[str, int] | None = None,
+    error_details: list[str] | None = None,
     skipped_reason: str | None = None,
 ) -> EvalReport:
     """Compute exact aggregate, per-class, is_novel-separated, and slice metrics."""
@@ -504,6 +572,18 @@ def compute_metrics(
             "p95_ms": _percentile(ordered, 0.95),
         }
 
+    successful_call_summary: dict[str, float] = {}
+    if successful_call_latencies_ms:
+        ordered_calls = sorted(successful_call_latencies_ms)
+        successful_call_summary = {
+            "count": float(len(ordered_calls)),
+            "mean_ms": round(sum(ordered_calls) / len(ordered_calls), 3),
+            "p50_ms": _percentile(ordered_calls, 0.50),
+            "p95_ms": _percentile(ordered_calls, 0.95),
+        }
+        prov_tag = f"llm:{provider_requested or 'chain'} [successful_calls]"
+        latency_summary[prov_tag] = dict(successful_call_summary)
+
     slice_buckets: dict[str, list[CasePrediction]] = defaultdict(list)
     for pred in predictions:
         slice_buckets[f"difficulty:{pred.difficulty}"].append(pred)
@@ -525,8 +605,11 @@ def compute_metrics(
         engine_requested=engine_requested,
         provider_requested=provider_requested,
         model_name=model_name,
+        max_tokens_used=max_tokens_used,
+        reasoning_effort_used=reasoning_effort_used,
         prompt_versions=prompt_versions,
         distractors_seeded=distractors_seeded,
+        cases_attempted_total=cases_attempted_total if cases_attempted_total is not None else total,
         total_cases=total,
         overall_accuracy=round(overall_acc, 4),
         macro_f1=macro_f1,
@@ -544,11 +627,14 @@ def compute_metrics(
         temporal_queries_passed=tq_passed,
         temporal_query_accuracy=tq_acc,
         latency_by_engine_provider=latency_summary,
+        successful_call_latency=successful_call_summary,
         slice_accuracy=slice_accuracy,
         fallback_count=fallback_count,
         cache_hits=cache_hits,
         live_calls=live_calls,
         total_tokens=total_tokens,
+        error_counts=error_counts or {},
+        error_details=error_details or [],
         skipped_reason=skipped_reason,
         failures=[p for p in predictions if not p.correct],
         temporal_failures=[t for t in temporal_outcomes if not t.passed],
@@ -556,19 +642,33 @@ def compute_metrics(
 
 
 def _to_comparison_row(label: str, report: EvalReport) -> BaselineComparisonRow:
-    all_lats = [
-        p95 for stats in report.latency_by_engine_provider.values() for p95 in [stats["p95_ms"]]
-    ]
+    if report.engine_requested == "llm":
+        if report.successful_call_latency:
+            p50_val = report.successful_call_latency["p50_ms"]
+            p95_val = report.successful_call_latency["p95_ms"]
+        else:
+            p50_val = 0.0
+            p95_val = 0.0
+    else:
+        p50_vals = [stats["p50_ms"] for stats in report.latency_by_engine_provider.values()]
+        p95_vals = [stats["p95_ms"] for stats in report.latency_by_engine_provider.values()]
+        p50_val = max(p50_vals) if p50_vals else 0.0
+        p95_val = max(p95_vals) if p95_vals else 0.0
     return BaselineComparisonRow(
         engine_label=label,
+        cases_evaluated=report.total_cases,
+        total_split_cases=report.cases_attempted_total or report.total_cases,
         overall_accuracy=report.overall_accuracy,
         macro_f1=report.macro_f1,
         coexist_non_novel_f1=report.coexist_non_novel_metrics.f1,
         novel_accuracy=report.novel_accuracy,
         candidate_recall_at_5=report.candidate_recall_at_5,
         temporal_query_accuracy=report.temporal_query_accuracy,
-        p95_latency_ms=max(all_lats) if all_lats else 0.0,
+        p50_latency_ms=p50_val,
+        p95_latency_ms=p95_val,
+        live_calls=report.live_calls,
         fallback_count=report.fallback_count,
+        error_counts=dict(report.error_counts),
         total_tokens=report.total_tokens,
         prompt_versions=report.prompt_versions,
     )
@@ -588,6 +688,8 @@ def evaluate_cases(
     use_cache: bool = True,
     replay_only: bool = False,
     sleep_seconds: float = 1.5,
+    max_live_calls: int | None = None,
+    decide_prompt_name: str = "decide_v1",
 ) -> EvalReport:
     """Execute evaluation over sequential cases in isolated per-sequence SQLite stores."""
     if engine not in ("rule_baseline", "always_coexist", "llm"):
@@ -599,21 +701,30 @@ def evaluate_cases(
     resolved_distractors = distractors if distractors is not None else load_distractors()
     resolved_runs_dir = runs_dir or Path(resolved_settings.MEMORYMESH_RUNS_DIR)
 
+    active_gw: LLMGateway | None = None
     cached_gw: CachedEvalGateway | None = None
     model_name = "none"
+    max_tokens_used: int | None = None
+    reasoning_effort_used: str | None = None
     prompt_versions = "none"
     if engine == "llm":
         active_gw = gateway or LLMGateway(
             settings=resolved_settings,
             preferred_provider=provider,
             allow_failover=(provider is None),
+            decide_prompt_name=decide_prompt_name,
             runs_dir=resolved_runs_dir,
             run_id=f"eval_{split}_{provider or 'chain'}",
         )
         prov_label = provider or "failover_chain"
         if provider is not None:
             matched = [p for p in resolved_settings.get_provider_registry() if p.name == provider]
-            model_name = matched[0].model if matched and matched[0].model else "unset"
+            if matched:
+                model_name = matched[0].model or "unset"
+                max_tokens_used = matched[0].max_tokens
+                reasoning_effort_used = matched[0].reasoning_effort
+            else:
+                model_name = "unset"
         else:
             model_name = "priority_chain"
         prompt_versions = f"{active_gw.extract_prompt_name}+{active_gw.decide_prompt_name}"
@@ -626,6 +737,7 @@ def evaluate_cases(
             use_cache=use_cache,
             replay_only=replay_only,
             sleep_seconds=sleep_seconds,
+            max_live_calls=max_live_calls,
         )
 
     grouped: dict[str, list[EvalCase]] = defaultdict(list)
@@ -654,9 +766,25 @@ def evaluate_cases(
             case_to_mem_id: dict[str, str] = {}
 
             for idx, case in enumerate(ordered_cases):
-                if cached_gw is not None and cached_gw.abort_reason is not None:
-                    break
+                if cached_gw is not None:
+                    if cached_gw.abort_reason is not None:
+                        break
+                    needed_calls = 2 if (case.expected_candidate_refs or idx > 0) else 1
+                    http_used = cached_gw.http_request_count()
+                    if cached_gw.max_live_calls is not None and (
+                        cached_gw.live_calls + needed_calls > cached_gw.max_live_calls
+                        or http_used + needed_calls > cached_gw.max_live_calls
+                    ):
+                        cached_gw.abort_reason = (
+                            f"partial_budget_reached (steps={cached_gw.live_calls}, "
+                            f"http_requests={http_used}, cap={cached_gw.max_live_calls})"
+                        )
+                        break
+
                 ingested_at = f"2026-12-01T10:{idx:02d}:00Z"
+                if cached_gw is not None:
+                    cached_gw.begin_case()
+                case_t0 = time.perf_counter_ns()
 
                 if case.expected_candidate_refs:
                     ext = pipeline.extractor.extract_with_meta(
@@ -664,6 +792,8 @@ def evaluate_cases(
                         explicit_valid_from=case.valid_from,
                         explicit_context=case.context_tags,
                     )
+                    if cached_gw is not None and cached_gw.abort_reason is not None:
+                        break
                     top5 = store.find_candidates(
                         namespace=seq_id,
                         subject_key=canonical_key(ext.claim.subject),
@@ -681,7 +811,7 @@ def evaluate_cases(
                         if expected_mem_id is not None and expected_mem_id in top5_ids:
                             recall_hits += 1
 
-                t0 = time.perf_counter_ns()
+                ingest_t0 = time.perf_counter_ns()
                 resp = pipeline.ingest_text(
                     case.text,
                     namespace=seq_id,
@@ -693,7 +823,20 @@ def evaluate_cases(
                     case_id=case.id,
                     sequence_id=seq_id,
                 )
-                wall_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
+                case_wall_ms = (time.perf_counter_ns() - case_t0) / 1_000_000.0
+                ingest_wall_ms = (time.perf_counter_ns() - ingest_t0) / 1_000_000.0
+                clean_latency_ms = (
+                    cached_gw.compute_case_latency_ms(case_wall_ms)
+                    if cached_gw is not None
+                    else round(ingest_wall_ms, 3)
+                )
+
+                if (
+                    cached_gw is not None
+                    and cached_gw.abort_reason is not None
+                    and resp.decision_event.decision_engine == "rule_fallback"
+                ):
+                    break
 
                 if resp.memory is not None:
                     case_to_mem_id[case.id] = resp.memory.id
@@ -729,7 +872,7 @@ def evaluate_cases(
                         engine=resp.decision_event.decision_engine,
                         provider=resp.decision_event.provider,
                         model_version=resp.decision_event.model_version,
-                        latency_ms=round(wall_ms, 3),
+                        latency_ms=clean_latency_ms,
                         text=case.text,
                         expected_reason=case.reason,
                         actual_reason=resp.decision_event.reason,
@@ -776,13 +919,21 @@ def evaluate_cases(
                     )
 
     stats = cached_gw.stats() if cached_gw is not None else None
+    err_counts, err_details = (
+        _summarize_gateway_errors(active_gw.call_history, provider)
+        if active_gw is not None
+        else ({}, [])
+    )
     report = compute_metrics(
         split=split,
         engine_requested=engine,
         provider_requested=provider,
         model_name=model_name,
+        max_tokens_used=max_tokens_used,
+        reasoning_effort_used=reasoning_effort_used,
         prompt_versions=prompt_versions,
         distractors_seeded=len(resolved_distractors),
+        cases_attempted_total=len(cases),
         predictions=predictions,
         temporal_outcomes=temporal_outcomes,
         candidate_recall_hits=recall_hits,
@@ -791,6 +942,11 @@ def evaluate_cases(
         cache_hits=stats.cache_hits if stats else 0,
         live_calls=stats.live_calls if stats else 0,
         total_tokens=stats.total_tokens if stats else 0,
+        successful_call_latencies_ms=(
+            list(cached_gw.successful_call_latencies_ms) if cached_gw is not None else None
+        ),
+        error_counts=err_counts,
+        error_details=err_details,
         skipped_reason=cached_gw.abort_reason if cached_gw else None,
     )
 
@@ -828,6 +984,8 @@ def evaluate_cases(
 
 
 def _check_provider_eligibility(cfg: ProviderConfig, settings: Settings) -> tuple[bool, str | None]:
+    if cfg.retired:
+        return False, cfg.rate_limit_note or "retired in config"
     if not cfg.enabled:
         return False, "disabled in config/.env"
     if not cfg.model.strip():
@@ -848,6 +1006,8 @@ def evaluate_multi_provider_suite(
     use_cache: bool = True,
     replay_only: bool = False,
     sleep_seconds: float = 1.5,
+    openrouter_max_calls: int | None = 44,
+    decide_prompt_name: str = "decide_v1",
 ) -> MultiProviderEvalSuiteReport:
     """Evaluate always_coexist, rule_baseline, and each configured provider sequentially."""
     resolved_settings = settings or get_settings()
@@ -874,12 +1034,19 @@ def evaluate_multi_provider_suite(
         _to_comparison_row("rule_baseline", rule),
     ]
 
-    registry = resolved_settings.get_provider_registry()
-    if providers:
-        wanted = set(providers)
-        registry = [p for p in registry if p.name in wanted]
-
+    full_registry = resolved_settings.get_provider_registry()
     skipped: dict[str, str] = {}
+    if providers:
+        by_name = {p.name: p for p in full_registry}
+        registry: list[ProviderConfig] = []
+        for pname in providers:
+            if pname in by_name:
+                registry.append(by_name[pname])
+            else:
+                skipped[pname] = "unknown provider name"
+    else:
+        registry = full_registry
+
     provider_reports: list[EvalReport] = []
 
     for cfg in registry:
@@ -888,6 +1055,12 @@ def evaluate_multi_provider_suite(
             skipped[cfg.name] = reason or "ineligible"
             continue
 
+        prov_sleep = _sleep_for_provider(cfg.name, sleep_seconds)
+        prov_cap = (
+            openrouter_max_calls
+            if (cfg.name == "openrouter" and openrouter_max_calls and openrouter_max_calls > 0)
+            else None
+        )
         rep = evaluate_cases(
             cases=cases,
             split=split,
@@ -899,13 +1072,22 @@ def evaluate_multi_provider_suite(
             runs_dir=runs_dir,
             use_cache=use_cache,
             replay_only=replay_only,
-            sleep_seconds=sleep_seconds,
+            sleep_seconds=prov_sleep,
+            max_live_calls=prov_cap,
+            decide_prompt_name=decide_prompt_name,
         )
-        if rep.skipped_reason is not None:
-            skipped[cfg.name] = f"rejected during run ({rep.skipped_reason})"
+        if rep.total_cases == 0 and rep.skipped_reason is not None:
+            skipped[cfg.name] = (
+                f"rejected during run ({rep.skipped_reason}) | errors={rep.error_counts}"
+            )
             continue
         provider_reports.append(rep)
-        rows.append(_to_comparison_row(f"llm:{cfg.name} ({cfg.model})", rep))
+        row_label = (
+            f"llm:{cfg.name} ({cfg.model}) [partial {rep.total_cases}/{len(cases)}]"
+            if rep.skipped_reason is not None
+            else f"llm:{cfg.name} ({cfg.model})"
+        )
+        rows.append(_to_comparison_row(row_label, rep))
 
     return MultiProviderEvalSuiteReport(
         split=split,
@@ -919,19 +1101,40 @@ def _format_comparison_table(rows: list[BaselineComparisonRow]) -> list[str]:
     lines = [
         "## Engine & Provider Comparison",
         (
-            "| Engine / Provider | Accuracy | Macro-F1 (non-novel) | COEXIST F1 "
-            "| Novel Acc | Recall@5 | Temporal Acc | p95 (ms) | Fallbacks | Tokens | Prompts |"
+            "| Engine / Provider | Cases | Accuracy | Macro-F1 (non-novel) | COEXIST F1 "
+            "| Novel Acc | Recall@5 | Temporal Acc | p50 (ms) | p95 (ms) | Live Calls | Fallbacks "
+            "| Err (401/429/JSON/Trunc) | Tokens | Prompts |"
         ),
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
+        (
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
+            "---: | ---: | :---: | ---: | :--- |"
+        ),
     ]
     for r in rows:
         r5 = f"{r.candidate_recall_at_5:.4f}" if r.candidate_recall_at_5 is not None else "n/a"
         ta = f"{r.temporal_query_accuracy:.4f}" if r.temporal_query_accuracy is not None else "n/a"
+        is_empty_llm = (
+            r.engine_label.startswith("llm:")
+            and r.p50_latency_ms == 0.0
+            and r.p95_latency_ms == 0.0
+        )
+        if is_empty_llm:
+            p50_cell = "n/a"
+            p95_cell = "n/a"
+        else:
+            p50_cell = f"{r.p50_latency_ms:.1f}"
+            p95_cell = f"{r.p95_latency_ms:.1f}"
+        ec = r.error_counts
+        err_cell = (
+            f"{ec.get('401', 0)}/{ec.get('429', 0)}/"
+            f"{ec.get('bad_json', 0)}/{ec.get('truncated', 0)}"
+        )
+        cases_cell = f"{r.cases_evaluated}/{r.total_split_cases or r.cases_evaluated}"
         lines.append(
-            f"| {r.engine_label} | {r.overall_accuracy:.4f} | {r.macro_f1:.4f} | "
+            f"| {r.engine_label} | {cases_cell} | {r.overall_accuracy:.4f} | {r.macro_f1:.4f} | "
             f"{r.coexist_non_novel_f1:.4f} | {r.novel_accuracy:.4f} | {r5} | {ta} | "
-            f"{r.p95_latency_ms:.1f} | {r.fallback_count} | {r.total_tokens} | "
-            f"{r.prompt_versions} |"
+            f"{p50_cell} | {p95_cell} | {r.live_calls} | {r.fallback_count} | "
+            f"{err_cell} | {r.total_tokens} | {r.prompt_versions} |"
         )
     return lines
 
@@ -939,15 +1142,22 @@ def _format_comparison_table(rows: list[BaselineComparisonRow]) -> list[str]:
 def format_report_markdown(report: EvalReport) -> str:
     """Format single-engine evaluation metrics, confusion matrix, and failures."""
     prov = report.provider_requested or "none"
+    cfg_note = (
+        f"max_tokens={report.max_tokens_used}, reasoning_effort={report.reasoning_effort_used}"
+        if report.max_tokens_used is not None
+        else "deterministic"
+    )
+    total_cases_attempted = report.cases_attempted_total or report.total_cases
     lines: list[str] = [
         (
             f"# MemoryMesh Eval Report (split={report.split}, engine={report.engine_requested}, "
-            f"provider={prov}, distractors={report.distractors_seeded})"
+            f"provider={prov}, model={report.model_name}, distractors={report.distractors_seeded})"
         ),
         "",
         *_format_comparison_table(report.comparison_rows),
         "",
-        f"- **Total cases**: {report.total_cases}",
+        f"- **Cases completed**: {report.total_cases}/{total_cases_attempted}",
+        f"- **Model config**: {cfg_note}",
         f"- **Prompt versions**: {report.prompt_versions}",
         f"- **Overall accuracy**: {report.overall_accuracy:.4f}",
         f"- **Macro-F1 (COEXIST on `is_novel=false` only)**: {report.macro_f1:.4f}",
@@ -965,15 +1175,36 @@ def format_report_markdown(report: EvalReport) -> str:
             f"{report.temporal_queries_total} ({report.temporal_query_accuracy})"
         ),
         (
-            f"- **LLM Calls / Cache Hits / Fallbacks / Tokens**: "
+            f"- **Live Calls / Cache Hits / Fallbacks / Tokens**: "
             f"{report.live_calls} / {report.cache_hits} / {report.fallback_count} / "
             f"{report.total_tokens}"
         ),
-        "",
-        "## Per-Class Metrics (COEXIST scored on `is_novel=false` only)",
-        "| Class | Precision | Recall | F1 | Support |",
-        "| :--- | ---: | ---: | ---: | ---: |",
+        (
+            f"- **Error counts**: 401={report.error_counts.get('401', 0)}, "
+            f"429={report.error_counts.get('429', 0)}, "
+            f"bad_json={report.error_counts.get('bad_json', 0)}, "
+            f"truncated={report.error_counts.get('truncated', 0)}, "
+            f"timeout={report.error_counts.get('timeout', 0)}, "
+            f"other={report.error_counts.get('other_http', 0)}"
+        ),
     ]
+    if report.successful_call_latency:
+        sc = report.successful_call_latency
+        lines.append(
+            f"- **Successful API call latency (excl. sleeps & rate-limit waits)**: "
+            f"n={int(sc['count'])}, mean={sc['mean_ms']:.1f}ms, "
+            f"p50={sc['p50_ms']:.1f}ms, p95={sc['p95_ms']:.1f}ms"
+        )
+    if report.skipped_reason:
+        lines.append(f"- **Partial / Stop reason**: {report.skipped_reason}")
+    lines.extend(
+        [
+            "",
+            "## Per-Class Metrics (COEXIST scored on `is_novel=false` only)",
+            "| Class | Precision | Recall | F1 | Support |",
+            "| :--- | ---: | ---: | ---: | ---: |",
+        ]
+    )
     for label in DECISION_LABELS:
         m = report.per_class[label]
         label_note = "COEXIST (non-novel)" if label == "COEXIST" else label
@@ -1037,6 +1268,11 @@ def format_report_markdown(report: EvalReport) -> str:
         for tf in report.temporal_failures:
             lines.append(f"- **{tf.query_id}** (case={tf.case_id}): {tf.question!r} -> {tf.detail}")
 
+    if report.error_details:
+        lines.extend(["", f"## Provider Errors Logged ({len(report.error_details)})"])
+        for err_line in report.error_details:
+            lines.append(f"- {err_line}")
+
     return "\n".join(lines)
 
 
@@ -1076,6 +1312,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--sleep-seconds", type=float, default=1.5)
     parser.add_argument("--max-tokens", type=int, default=None)
+    parser.add_argument(
+        "--openrouter-max-calls",
+        type=int,
+        default=44,
+        help="Max live API calls for OpenRouter (~50 RPD free cap; <=0 disables).",
+    )
+    parser.add_argument(
+        "--decide-prompt",
+        default="decide_v1",
+        help="Decision prompt version stem under prompts/ (default: decide_v1).",
+    )
     parser.add_argument("--no-cache", action="store_true")
     parser.add_argument("--replay-only", action="store_true")
     parser.add_argument("--json-out", type=Path, default=None)
@@ -1084,7 +1331,15 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = get_settings()
     if args.max_tokens is not None:
-        settings = settings.model_copy(update={"MEMORYMESH_LLM_MAX_TOKENS": args.max_tokens})
+        settings = settings.model_copy(
+            update={
+                "MEMORYMESH_LLM_MAX_TOKENS": args.max_tokens,
+                "GEMINI_MAX_TOKENS": args.max_tokens,
+                "GROQ_MAX_TOKENS": args.max_tokens,
+                "OPENROUTER_MAX_TOKENS": args.max_tokens,
+                "MISTRAL_MAX_TOKENS": args.max_tokens,
+            }
+        )
 
     cases = load_eval_cases(args.split, allow_frozen_test=args.allow_frozen_test)
     if args.engine == "llm" and args.provider is None:
@@ -1099,6 +1354,8 @@ def main(argv: list[str] | None = None) -> int:
             use_cache=not args.no_cache,
             replay_only=args.replay_only,
             sleep_seconds=args.sleep_seconds,
+            openrouter_max_calls=args.openrouter_max_calls,
+            decide_prompt_name=args.decide_prompt,
         )
         print(format_suite_report_markdown(suite))
         if args.json_out is not None:
@@ -1116,6 +1373,7 @@ def main(argv: list[str] | None = None) -> int:
         use_cache=not args.no_cache,
         replay_only=args.replay_only,
         sleep_seconds=args.sleep_seconds,
+        decide_prompt_name=args.decide_prompt,
     )
     print(format_report_markdown(report))
     if args.json_out is not None:

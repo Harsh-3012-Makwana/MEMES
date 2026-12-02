@@ -141,6 +141,11 @@ class LLMGateway:
             )
         return duration
 
+    def clear_cooldown(self, provider_name: str) -> None:
+        """Reset cooldown timer for a provider (used after an explicit Retry-After sleep)."""
+        with self._state_lock:
+            self._cooldown_until.pop(provider_name, None)
+
     @staticmethod
     def _current_utc_day() -> str:
         return datetime.now(UTC).strftime("%Y-%m-%d")
@@ -218,7 +223,7 @@ class LLMGateway:
         registry = self.settings.get_provider_registry()
         eligible: list[tuple[ProviderConfig, str]] = []
         for cfg in registry:
-            if not cfg.enabled or not cfg.model.strip():
+            if cfg.retired or not cfg.enabled or not cfg.model.strip():
                 continue
             api_key = self.settings.get_secret_value(cfg.api_key_env_var)
             if api_key is None:
@@ -380,16 +385,51 @@ class LLMGateway:
                         )
                         return None, provider_events
 
+                    call_max_tokens = cfg.max_tokens or self.settings.MEMORYMESH_LLM_MAX_TOKENS
                     try:
                         res = adapter.complete(
                             provider=cfg,
                             api_key=api_key,
                             messages=messages,
                             temperature=self.settings.MEMORYMESH_LLM_TEMPERATURE,
-                            max_tokens=self.settings.MEMORYMESH_LLM_MAX_TOKENS,
+                            max_tokens=call_max_tokens,
                             timeout_seconds=self.settings.MEMORYMESH_DEFAULT_TIMEOUT_SECONDS,
                         )
                     except ProviderRequestError as exc:
+                        if exc.error_kind in ("truncated", "empty_response"):
+                            will_retry = attempt <= max_schema_retries
+                            applied = (
+                                0.0
+                                if (will_retry or not self.allow_failover)
+                                else self._set_cooldown(cfg.name, base_cooldown)
+                            )
+                            self._record_call(
+                                CallLogEntry(
+                                    timestamp=utc_now_iso(),
+                                    run_id=self.run_id,
+                                    case_id=case_id,
+                                    sequence_id=sequence_id,
+                                    task=task,
+                                    provider=cfg.name,
+                                    model=cfg.model,
+                                    prompt_version=prompt_version,
+                                    attempt_number=attempt,
+                                    status="truncated_retry" if will_retry else "truncated",
+                                    validation_status=(
+                                        "truncated_retry" if will_retry else "truncated"
+                                    ),
+                                    latency_ms=0,
+                                    token_usage={},
+                                    cooldown_applied_seconds=applied,
+                                    raw_output=None,
+                                    error_detail=exc.safe_message,
+                                )
+                            )
+                            if will_retry:
+                                continue
+                            provider_events.append((cfg.name, "truncated"))
+                            break
+
                         provider_events.append((cfg.name, exc.error_kind))
                         cooldown_secs = (
                             max(base_cooldown, 300.0)
@@ -429,7 +469,11 @@ class LLMGateway:
                     except (ValidationError, json.JSONDecodeError) as val_exc:
                         err_summary = str(val_exc)[:500]
                         will_retry = attempt <= max_schema_retries
-                        applied = 0.0 if will_retry else self._set_cooldown(cfg.name, base_cooldown)
+                        applied = (
+                            0.0
+                            if (will_retry or not self.allow_failover)
+                            else self._set_cooldown(cfg.name, base_cooldown)
+                        )
                         self._record_call(
                             CallLogEntry(
                                 timestamp=utc_now_iso(),
@@ -491,7 +535,7 @@ class LLMGateway:
                         validated,
                         cfg,
                         val_tag,
-                        total_latency,
+                        res.latency_ms,
                         merged_usage,
                         res.raw_text,
                     ), provider_events
@@ -527,7 +571,7 @@ class LLMGateway:
         )
         cap = int(self.settings.MEMORYMESH_DAILY_LLM_CALL_CAP)
         if outcome is not None:
-            claim, cfg, _val_tag, _lat, usage, _raw = outcome
+            claim, cfg, _val_tag, call_lat_ms, usage, _raw = outcome
             notices = self._format_failover_notices(
                 provider_events,
                 used_target=cfg.name,
@@ -540,6 +584,7 @@ class LLMGateway:
                 model_version=cfg.model,
                 prompt_version=tmpl.prompt_version,
                 token_usage=usage,
+                latency_ms=call_lat_ms,
                 failover_notices=notices,
             )
 
@@ -672,7 +717,7 @@ class LLMGateway:
         )
         cap = int(self.settings.MEMORYMESH_DAILY_LLM_CALL_CAP)
         if outcome is not None:
-            proposal, cfg, val_tag, _lat, usage, _raw = outcome
+            proposal, cfg, val_tag, call_lat_ms, usage, _raw = outcome
             notices = self._format_failover_notices(
                 provider_events,
                 used_target=cfg.name,
@@ -685,6 +730,7 @@ class LLMGateway:
                 model_version=cfg.model,
                 prompt_version=tmpl.prompt_version,
                 token_usage=usage,
+                latency_ms=call_lat_ms,
                 validation_status=val_tag,
                 failover_notices=notices,
             )

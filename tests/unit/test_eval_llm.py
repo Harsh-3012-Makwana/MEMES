@@ -190,3 +190,168 @@ def test_multi_provider_suite_skips_missing_and_disabled_cleanly(tmp_path: Path)
     assert "always_coexist (trivial)" in md
     assert "rule_baseline" in md
     assert "Skipped / Rejected Providers" in md
+
+
+def test_eval_suite_records_truncated_errors_and_partial_budget(tmp_path: Path) -> None:
+    """Eval harness records truncated retries in error_counts and stops cleanly on budget."""
+    attempts = 0
+
+    class _TruncOnceThenOkAdapter:
+        def complete(
+            self,
+            *,
+            provider: ProviderConfig,
+            api_key: str,
+            messages: list[dict[str, str]],
+            temperature: float,
+            max_tokens: int,
+            timeout_seconds: float,
+        ) -> AdapterResult:
+            nonlocal attempts
+            del provider, api_key, temperature, max_tokens, timeout_seconds
+            attempts += 1
+            if attempts == 1:
+                raise ProviderRequestError(
+                    provider_name="openrouter",
+                    error_kind="truncated",
+                    safe_message="openrouter truncated output (finish_reason=length).",
+                )
+            inner = _CountingFakeAdapter()
+            return inner.complete(
+                provider=ProviderConfig(
+                    name="openrouter",
+                    provider_type="openai_compatible",
+                    base_url="https://example.invalid/v1",
+                    model="google/gemma-4-31b-it:free",
+                    api_key_env_var="OPENROUTER_API_KEY",
+                    priority=5,
+                ),
+                api_key="x",
+                messages=messages,
+                temperature=0.0,
+                max_tokens=1500,
+                timeout_seconds=10.0,
+            )
+
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        OPENROUTER_API_KEY="fake-or",
+        OPENROUTER_MODEL="google/gemma-4-31b-it:free",
+        OPENROUTER_ENABLED=True,
+        OPENROUTER_PRIORITY=5,
+    )
+    eval_dir = Path(__file__).resolve().parents[2] / "eval"
+    cases = load_eval_cases("dev", eval_dir=eval_dir)[:4]
+
+    gw = LLMGateway(
+        settings=settings,
+        openai_adapter=_TruncOnceThenOkAdapter(),
+        runs_dir=tmp_path / "runs",
+        run_id="test_or_partial",
+        preferred_provider="openrouter",
+        allow_failover=False,
+    )
+    rep = evaluate_cases(
+        cases=cases,
+        split="dev",
+        engine="llm",
+        provider="openrouter",
+        settings=settings,
+        gateway=gw,
+        runs_dir=tmp_path / "runs",
+        use_cache=True,
+        sleep_seconds=0.0,
+        max_live_calls=3,
+    )
+    assert rep.error_counts["truncated"] == 1
+    assert rep.total_cases < 4
+    assert rep.skipped_reason is not None and "partial_budget_reached" in rep.skipped_reason
+
+
+def test_eval_latency_excludes_sleeps_and_rate_limit_waits(
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    """Eval p50/p95 must report successful call latency only, excluding waits/sleeps."""
+    import memorymesh.eval.cache as cache_mod
+
+    fake_clock = [0.0]
+
+    def fake_sleep(secs: float) -> None:
+        fake_clock[0] += secs
+
+    def fake_perf_ns() -> int:
+        return int(fake_clock[0] * 1_000_000_000)
+
+    monkeypatch.setattr(cache_mod.time, "sleep", fake_sleep)  # type: ignore[attr-defined]
+    monkeypatch.setattr(cache_mod.time, "perf_counter_ns", fake_perf_ns)  # type: ignore[attr-defined]
+
+    attempts = 0
+
+    class _RateLimitedOnceAdapter:
+        def complete(
+            self,
+            *,
+            provider: ProviderConfig,
+            api_key: str,
+            messages: list[dict[str, str]],
+            temperature: float,
+            max_tokens: int,
+            timeout_seconds: float,
+        ) -> AdapterResult:
+            nonlocal attempts
+            del api_key, temperature, max_tokens, timeout_seconds
+            attempts += 1
+            if attempts == 2:
+                raise ProviderRequestError(
+                    provider_name=provider.name,
+                    error_kind="rate_limit",
+                    status_code=429,
+                    retry_after_seconds=20.0,
+                    safe_message="429 simulated wait",
+                )
+            inner = _CountingFakeAdapter()
+            return inner.complete(
+                provider=provider,
+                api_key="x",
+                messages=messages,
+                temperature=0.0,
+                max_tokens=1500,
+                timeout_seconds=10.0,
+            )
+
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        GROQ_API_KEY="fake-groq",
+        GROQ_MODEL="fake-groq-model",
+        GROQ_ENABLED=True,
+        GROQ_PRIORITY=1,
+    )
+    eval_dir = Path(__file__).resolve().parents[2] / "eval"
+    cases = load_eval_cases("dev", eval_dir=eval_dir)[:2]
+    gw = LLMGateway(
+        settings=settings,
+        openai_adapter=_RateLimitedOnceAdapter(),
+        runs_dir=tmp_path / "runs",
+        run_id="lat_excl_test",
+        preferred_provider="groq",
+        allow_failover=False,
+    )
+    rep = evaluate_cases(
+        cases=cases,
+        split="dev",
+        engine="llm",
+        provider="groq",
+        settings=settings,
+        gateway=gw,
+        runs_dir=tmp_path / "runs",
+        use_cache=True,
+        sleep_seconds=5.0,
+        include_always_coexist=True,
+    )
+    llm_row = next(r for r in rep.comparison_rows if r.engine_label.startswith("llm:groq"))
+    assert rep.error_counts["429"] == 1
+    assert rep.successful_call_latency["count"] >= 3
+    assert 1.0 <= llm_row.p50_latency_ms <= 20.0
+    assert 1.0 <= llm_row.p95_latency_ms <= 20.0
+    assert rep.latency_by_engine_provider["llm:groq"]["p95_ms"] < 50.0

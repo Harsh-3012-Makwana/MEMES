@@ -43,5 +43,6 @@ uv run pytest
 
 ### External LLM API Providers (Configured via `.env`, One Key per Provider)
 - **Google Gemini API** (`google-genai`)
-- **Groq**, **Cerebras**, **NVIDIA NIM**, **OpenRouter**, **Mistral AI**, **Hugging Face Router**, **GitHub Models** (via generic OpenAI-compatible HTTP client)
+- **Groq**, **Cerebras**, **NVIDIA NIM**, **OpenRouter**, **Mistral AI**, **Hugging Face Router** (via generic OpenAI-compatible HTTP client)
+- **GitHub Models** — *Retired* (`retired July 30, 2026, catalog returns a static OK stub`; disabled by default and removed from the active failover chain).
 - *Verified model IDs and measured provider metrics will be recorded in `docs/decisions/` and `docs/experiments.md` once evaluated.*

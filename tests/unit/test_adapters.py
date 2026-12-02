@@ -169,3 +169,86 @@ def test_gemini_adapter_success_timeout_and_429_retry_after() -> None:
         )
     assert exc_429.value.error_kind == "rate_limit"
     assert exc_429.value.retry_after_seconds == 75.0
+
+
+def test_adapters_handle_reasoning_effort_and_truncated_or_empty_replies() -> None:
+    """finish_reason=length / MAX_TOKENS and empty replies raise error_kind='truncated'."""
+    seen_or_bodies: list[dict[str, Any]] = []
+
+    def or_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_or_bodies.append(body)
+        return httpx.Response(
+            status_code=200,
+            json={"choices": [{"finish_reason": "length", "message": {"content": '{"partial":'}}]},
+        )
+
+    or_prov = ProviderConfig(
+        name="openrouter",
+        provider_type="openai_compatible",
+        base_url="https://example.invalid/v1",
+        model="google/gemma-4-31b-it:free",
+        api_key_env_var="OPENROUTER_API_KEY",
+        priority=5,
+        enabled=True,
+        max_tokens=1500,
+        reasoning_effort="low",
+    )
+    with pytest.raises(ProviderRequestError) as exc_len:
+        OpenAICompatClient(transport=httpx.MockTransport(or_handler)).complete(
+            provider=or_prov,
+            api_key="fake-or",
+            messages=[{"role": "user", "content": "hi"}],
+            temperature=0.0,
+            max_tokens=1500,
+            timeout_seconds=10.0,
+        )
+    assert exc_len.value.error_kind == "truncated"
+    assert seen_or_bodies[0]["reasoning"] == {"effort": "low"}
+
+    empty_transport = httpx.MockTransport(
+        lambda req: httpx.Response(
+            status_code=200,
+            json={"choices": [{"finish_reason": "stop", "message": {"content": "   "}}]},
+        )
+    )
+    groq_prov = _openai_provider().model_copy(update={"reasoning_effort": "low"})
+    with pytest.raises(ProviderRequestError) as exc_empty:
+        OpenAICompatClient(transport=empty_transport).complete(
+            provider=groq_prov,
+            api_key="fake-groq",
+            messages=[{"role": "user", "content": "hi"}],
+            temperature=0.0,
+            max_tokens=1500,
+            timeout_seconds=10.0,
+        )
+    assert exc_empty.value.error_kind == "truncated"
+
+    gem_captured: dict[str, Any] = {}
+
+    class FakeTruncModels:
+        def generate_content(self, *, model: str, contents: Any, config: Any) -> Any:
+            del model, contents
+            gem_captured["config"] = config
+            return SimpleNamespace(
+                text='{"partial":',
+                candidates=[SimpleNamespace(finish_reason="MAX_TOKENS")],
+                usage_metadata=None,
+            )
+
+    gem_prov = _gemini_provider("gemini-3.5-flash").model_copy(
+        update={"max_tokens": 1500, "reasoning_effort": "low"}
+    )
+    with pytest.raises(ProviderRequestError) as exc_gem:
+        GeminiAdapter(
+            client_factory=lambda key: SimpleNamespace(models=FakeTruncModels())
+        ).complete(
+            provider=gem_prov,
+            api_key="fake-gem",
+            messages=[{"role": "user", "content": "hi"}],
+            temperature=0.0,
+            max_tokens=1500,
+            timeout_seconds=10.0,
+        )
+    assert exc_gem.value.error_kind == "truncated"
+    assert gem_captured["config"].thinking_config is not None

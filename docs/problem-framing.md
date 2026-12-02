@@ -27,6 +27,13 @@ For each incoming statement (with optional source, trust score, timestamp, and c
 
 > **Eval hygiene note on `COEXIST` (`is_novel` flag):** To prevent trivial unrelated sentences from inflating `COEXIST` accuracy, every eval case includes an `is_novel` flag. `COEXIST` precision/recall/F1 is scored **only on cases where related/conflicting candidates exist (`is_novel = false`)**, while net-new fact handling (`is_novel = true`) is reported as a separate slice.
 
+### Labeling conventions
+- **`MODIFY`** = new info adds to or refines an existing memory's claim.
+- **`COEXIST`** = both can be true in different contexts, regions, environments, or time periods; also a new entity that depends on an existing one (store a `DEPENDS_ON` edge).
+- **Out-of-order historical backfill** = an older-dated fact arriving later is stored as closed historical memory, labeled **`COEXIST`**.
+- **Unsupported claims** = speculation, hearsay, or `"maybe"` with no evidence = **`REJECT`**.
+- **Duplicates** = duplicate of an active memory = **`REJECT`**.
+
 ---
 
 ## 2. Target Users & Stakeholders

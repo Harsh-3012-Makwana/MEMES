@@ -40,6 +40,7 @@ class ExtractionOutput:
     model_version: str
     prompt_version: str
     token_usage: dict[str, int]
+    latency_ms: int = 0
     failover_notices: tuple[str, ...] = ()
 
 
@@ -53,6 +54,7 @@ class DecisionOutput:
     model_version: str
     prompt_version: str
     token_usage: dict[str, int]
+    latency_ms: int = 0
     validation_status: str = "valid"
     failover_notices: tuple[str, ...] = ()
 
@@ -270,6 +272,23 @@ class MemoryPipeline:
             limit=self.settings.MEMORYMESH_MAX_CANDIDATES,
             include_inactive=True,
         )
+        if claim.depends_on_subjects and not claim.is_negation_or_retirement:
+            existing_ids = {c.id for c in candidates}
+            for dep_subj in claim.depends_on_subjects:
+                dep_key = canonical_key(dep_subj)
+                if dep_key in ("", "unknown", canonical_key(claim.subject)):
+                    continue
+                dep_matches = self.store.find_candidates(
+                    namespace=request.namespace,
+                    subject_key=dep_key,
+                    query_text=dep_subj,
+                    limit=3,
+                    include_inactive=False,
+                )
+                for dm in dep_matches:
+                    if dm.id not in existing_ids:
+                        candidates.append(dm)
+                        existing_ids.add(dm.id)
         src_trust_by_src_id = self.store.get_source_trusts([c.source_id for c in candidates])
         candidate_source_trusts = {
             c.id: src_trust_by_src_id.get(c.source_id, c.confidence) for c in candidates

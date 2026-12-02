@@ -59,6 +59,31 @@ def test_load_and_render_decide_v1_prompt() -> None:
     assert "<stored_memory_data>" in user_msg
 
 
+def test_load_and_render_decide_v2_prompt() -> None:
+    """decide_v2 loads cleanly, preserves v1 alongside it, and documents MODIFY vs COEXIST."""
+    tmpl_v1 = load_prompt("decide_v1")
+    tmpl_v2 = load_prompt("decide_v2")
+    assert tmpl_v1.prompt_version == "decide_v1"
+    assert tmpl_v2.prompt_version == "decide_v2"
+    assert set(tmpl_v2.required_variables) == {
+        "source_name",
+        "source_type",
+        "source_trust",
+        "untrusted_claim",
+        "candidates_block",
+    }
+    sys_msg, user_msg = tmpl_v2.render(
+        source_name="ops",
+        source_type="official_doc",
+        source_trust="0.95",
+        untrusted_claim='{"subject": "observatory_dome"}',
+        candidates_block='id="mem_obs1" subject="observatory_dome"',
+    )
+    assert "MODIFY" in sys_msg and "COEXIST" in sys_msg
+    assert "observatory_dome" in sys_msg
+    assert "<untrusted_claim>" in user_msg
+
+
 def test_prompt_few_shots_use_zero_dev_test_or_distractor_entities() -> None:
     """Few-shot entities in prompts/*.md must not appear in dev, test, or distractors."""
     eval_dir = Path(__file__).resolve().parents[2] / "eval"

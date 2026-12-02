@@ -366,3 +366,76 @@ def test_single_inflight_request_per_provider_lock(tmp_path: Path) -> None:
         t.join()
 
     assert max_active == 1
+
+
+def test_truncated_reply_retries_once_then_fails_over(tmp_path: Path) -> None:
+    """Truncated or empty output retries once on primary provider, then fails over."""
+    gem_calls: list[int] = []
+    seen_max_tokens: list[tuple[str, int]] = []
+
+    def gem_truncated(cfg: ProviderConfig, msgs: list[dict[str, str]]) -> AdapterResult:
+        del msgs
+        gem_calls.append(1)
+        raise ProviderRequestError(
+            provider_name=cfg.name,
+            error_kind="truncated",
+            safe_message=f"{cfg.name} truncated output (finish_reason=length).",
+        )
+
+    def groq_ok(cfg: ProviderConfig, msgs: list[dict[str, str]]) -> AdapterResult:
+        del msgs
+        return AdapterResult(
+            raw_text=_valid_extract_json("edge_proxy", "Envoy"),
+            token_usage={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+            latency_ms=8,
+        )
+
+    class _CapturingScripted(_ScriptedAdapter):
+        def complete(
+            self,
+            *,
+            provider: ProviderConfig,
+            api_key: str,
+            messages: list[dict[str, str]],
+            temperature: float,
+            max_tokens: int,
+            timeout_seconds: float,
+        ) -> AdapterResult:
+            seen_max_tokens.append((provider.name, max_tokens))
+            return super().complete(
+                provider=provider,
+                api_key=api_key,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                timeout_seconds=timeout_seconds,
+            )
+
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        GEMINI_API_KEY="secret-gem",
+        GEMINI_MODEL="gemini-3.5-flash",
+        GEMINI_ENABLED=True,
+        GEMINI_PRIORITY=1,
+        GROQ_API_KEY="secret-groq",
+        GROQ_MODEL="openai/gpt-oss-120b",
+        GROQ_ENABLED=True,
+        GROQ_PRIORITY=2,
+        MEMORYMESH_MAX_SCHEMA_RETRIES=1,
+    )
+    gw = LLMGateway(
+        settings=settings,
+        gemini_adapter=_CapturingScripted(gem_truncated),
+        openai_adapter=_CapturingScripted(groq_ok),
+        runs_dir=tmp_path / "runs",
+        run_id="test_trunc",
+    )
+    out = gw.extract_with_meta("edge_proxy uses Envoy.")
+    assert len(gem_calls) == 2
+    assert gw.is_in_cooldown("gemini") is True
+    assert out.provider == "groq"
+    assert ("gemini", 1500) in seen_max_tokens
+    assert ("groq", 1500) in seen_max_tokens
+    assert any(e.status == "truncated_retry" for e in gw.call_history)
+    assert any(e.status == "truncated" for e in gw.call_history)
+    assert any("truncated" in n for n in out.failover_notices)

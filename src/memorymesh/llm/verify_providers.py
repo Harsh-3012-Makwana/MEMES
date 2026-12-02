@@ -6,6 +6,7 @@ Prints only provider names, key present/absent status, query status, and model I
 
 from __future__ import annotations
 
+import argparse
 import json
 from dataclasses import dataclass
 
@@ -63,46 +64,62 @@ def _list_openai_compat_models(
     api_key: str,
     timeout_seconds: float,
 ) -> tuple[str, list[str], str | None]:
-    """Query `/models` (plus GitHub catalog fallback if needed) via httpx."""
+    """Query `/models` (or official GitHub Models catalog with REST headers) via httpx."""
     if not provider.base_url:
         return "ERROR", [], "Missing base_url"
 
     base = provider.base_url.rstrip("/")
-    candidate_urls = [f"{base}/models"]
     if provider.name == "github_models":
-        candidate_urls.extend(
-            [
-                "https://models.github.ai/catalog/models",
-                "https://models.inference.ai.azure.com/models",
-            ]
-        )
+        candidate_urls = [
+            "https://models.github.ai/catalog/models",
+            "https://api.github.com/catalog/models",
+            f"{base}/models",
+        ]
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+    else:
+        candidate_urls = [f"{base}/models"]
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/json",
+        }
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Accept": "application/json",
-    }
-
-    last_error: str | None = None
-    with httpx.Client(timeout=timeout_seconds) as client:
+    errors_seen: list[str] = []
+    saw_ok_stub = False
+    with httpx.Client(timeout=timeout_seconds, follow_redirects=True) as client:
         for url in candidate_urls:
             try:
                 response = client.get(url, headers=headers)
             except httpx.HTTPError as exc:
-                last_error = f"{type(exc).__name__}"
+                errors_seen.append(f"{url}: {type(exc).__name__}")
                 continue
 
             if response.status_code == 200:
                 try:
                     payload = response.json()
                 except json.JSONDecodeError:
-                    return "ERROR", [], "Invalid JSON from /models"
+                    preview = response.text.strip()
+                    if preview == "OK":
+                        saw_ok_stub = True
+                    ctype = response.headers.get("content-type", "unknown")
+                    errors_seen.append(f"{url}: Invalid JSON (HTTP 200 {ctype})")
+                    continue
                 return "OK", _extract_model_ids(payload), None
 
-            last_error = f"HTTP {response.status_code}"
-            if response.status_code != 404:
-                break
+            errors_seen.append(f"{url}: HTTP {response.status_code}")
 
-    return "ERROR", [], last_error
+    if provider.name == "github_models" and saw_ok_stub:
+        return (
+            "ERROR",
+            [],
+            "GitHub Models retired (July 30, 2026); catalog returns non-JSON 'OK' stub (0 models)",
+        )
+    if len(errors_seen) == 1 and "Invalid JSON" in errors_seen[0]:
+        return "ERROR", [], "Invalid JSON from /models"
+    return "ERROR", [], "; ".join(errors_seen) or "Unknown error"
 
 
 def verify_provider(provider: ProviderConfig, settings: Settings) -> ProviderVerificationResult:
@@ -149,13 +166,28 @@ def verify_provider(provider: ProviderConfig, settings: Settings) -> ProviderVer
     )
 
 
-def verify_all(settings: Settings | None = None) -> list[ProviderVerificationResult]:
-    """Verify all providers registered in Settings."""
+def verify_all(
+    settings: Settings | None = None,
+    *,
+    provider_name: str | None = None,
+) -> list[ProviderVerificationResult]:
+    """Verify all providers (or a single named provider) registered in Settings."""
     resolved = settings or get_settings()
-    return [verify_provider(p, resolved) for p in resolved.get_provider_registry()]
+    registry = resolved.get_provider_registry()
+    if provider_name is not None:
+        matched = [p for p in registry if p.name == provider_name]
+        if not matched:
+            known = ", ".join(p.name for p in registry)
+            raise ValueError(f"Unknown provider '{provider_name}'. Known: {known}")
+        registry = matched
+    return [verify_provider(p, resolved) for p in registry]
 
 
-def format_verification_report(results: list[ProviderVerificationResult]) -> str:
+def format_verification_report(
+    results: list[ProviderVerificationResult],
+    *,
+    limit_per_provider: int | None = 40,
+) -> str:
     """Format sanitized verification output containing only provider, key flag, and model IDs."""
     lines: list[str] = ["Provider Model Verification Report:"]
     for res in results:
@@ -165,16 +197,32 @@ def format_verification_report(results: list[ProviderVerificationResult]) -> str
             header += f" ({res.error_detail})"
         if res.models:
             header += f" | models_count={len(res.models)}"
+        elif res.status != "OK":
+            header += " | models_count=0"
         lines.append(header)
-        for model_id in res.models:
+        shown = res.models if limit_per_provider is None else res.models[:limit_per_provider]
+        for model_id in shown:
             lines.append(f"    * {model_id}")
+        if limit_per_provider is not None and len(res.models) > limit_per_provider:
+            lines.append(
+                f"    ... ({len(res.models) - limit_per_provider} more; "
+                f"pass --provider {res.provider} for full list)"
+            )
     return "\n".join(lines)
 
 
-def main() -> int:
-    """CLI entrypoint for Step 1A provider verification."""
-    results = verify_all()
-    print(format_verification_report(results))
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for provider model verification."""
+    parser = argparse.ArgumentParser(description="Verify configured provider keys and model IDs.")
+    parser.add_argument(
+        "--provider",
+        default=None,
+        help="Verify a single provider and print its full model list.",
+    )
+    args = parser.parse_args(argv)
+    results = verify_all(provider_name=args.provider)
+    limit = None if args.provider is not None else 40
+    print(format_verification_report(results, limit_per_provider=limit))
     return 0
 
 

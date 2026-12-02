@@ -12,6 +12,7 @@ from memorymesh.config import ProviderConfig
 ErrorKind = Literal[
     "rate_limit",
     "timeout",
+    "truncated",
     "auth_error",
     "http_error",
     "network_error",

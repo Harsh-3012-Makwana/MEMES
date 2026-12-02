@@ -26,6 +26,7 @@ from memorymesh.schemas import (
     DatePrecision,
     DecisionEngineType,
     DecisionEventRecord,
+    DecisionType,
     ExtractedClaim,
     MemoryRecord,
     RelationType,
@@ -166,6 +167,124 @@ def _resolve_valid_from(
         # Preserve explicit ambiguous/missing temporal marker without inventing an exact date.
         return None, "missing"
     return parsed, precision
+
+
+def _find_out_of_order_conflicts(
+    *,
+    claim: ExtractedClaim,
+    valid_from: str | None,
+    merged_ctx: dict[str, str],
+    candidates: list[MemoryRecord],
+    target_memories: list[MemoryRecord],
+    final_decision: DecisionType,
+    proposal: ConflictDecisionProposal,
+) -> tuple[list[MemoryRecord], str | None]:
+    """Detect active memories newer than an incoming claim across candidates or targets."""
+    if valid_from is None or final_decision not in ("REPLACE", "MODIFY", "COEXIST"):
+        return [], None
+
+    incoming_subj = canonical_key(claim.subject)
+    incoming_pred = canonical_key(claim.predicate)
+
+    # Same subject + predicate + compatible context against any active candidate (even on COEXIST)
+    matched: dict[str, MemoryRecord] = {
+        cand.id: cand
+        for cand in candidates
+        if cand.status == "active"
+        and cand.subject_key == incoming_subj
+        and cand.predicate_key == incoming_pred
+        and context_relation(cand.context_tags, merged_ctx) != "disjoint"
+        and cand.valid_from is not None
+        and compare_timestamps(valid_from, cand.valid_from) == -1
+    }
+
+    # Linked active targets on same subject & compatible context (covers minor predicate drift)
+    if final_decision in ("REPLACE", "MODIFY") or proposal.relation_type != "DEPENDS_ON":
+        for target in target_memories:
+            if (
+                target.status == "active"
+                and target.subject_key == incoming_subj
+                and context_relation(target.context_tags, merged_ctx) != "disjoint"
+                and target.valid_from is not None
+                and compare_timestamps(valid_from, target.valid_from) == -1
+            ):
+                matched[target.id] = target
+
+    if matched:
+        newest = max(matched.values(), key=lambda item: item.valid_from or "")
+        return list(matched.values()), newest.valid_from
+
+    # Lineage fallback: earlier matching predicate was superseded into a newer active memory
+    for cand in candidates:
+        if (
+            cand.status != "active"
+            and cand.subject_key == incoming_subj
+            and cand.predicate_key == incoming_pred
+            and context_relation(cand.context_tags, merged_ctx) != "disjoint"
+            and cand.valid_from is not None
+            and compare_timestamps(valid_from, cand.valid_from) == -1
+        ):
+            root_key = cand.root_memory_id or cand.id
+            active_descendants = [
+                other
+                for other in candidates
+                if other.status == "active"
+                and (other.root_memory_id == root_key or other.id == root_key)
+                and context_relation(other.context_tags, merged_ctx) != "disjoint"
+                and other.valid_from is not None
+                and compare_timestamps(valid_from, other.valid_from) == -1
+            ]
+            if active_descendants:
+                newest_desc = max(active_descendants, key=lambda item: item.valid_from or "")
+                return [newest_desc], cand.valid_from
+
+    return [], None
+
+
+def _resolve_deterministic_dependency_ids(
+    *,
+    claim: ExtractedClaim,
+    candidates: list[MemoryRecord],
+    merged_ctx: dict[str, str],
+    final_decision: DecisionType,
+) -> list[str]:
+    """Infer DEPENDS_ON candidate IDs deterministically from extracted dependency hints."""
+    if (
+        final_decision != "COEXIST"
+        or claim.is_negation_or_retirement
+        or not claim.depends_on_subjects
+    ):
+        return []
+
+    incoming_subj = canonical_key(claim.subject)
+    pool = [
+        cand
+        for cand in candidates
+        if cand.status == "active"
+        and cand.subject_key != incoming_subj
+        and context_relation(cand.context_tags, merged_ctx) != "disjoint"
+    ]
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for raw_dep in claim.depends_on_subjects:
+        dep_key = canonical_key(raw_dep)
+        if dep_key in ("", "unknown", incoming_subj):
+            continue
+        exact = [c for c in pool if c.subject_key == dep_key]
+        matches = exact
+        if not matches:
+            fallback = [
+                c
+                for c in pool
+                if dep_key in c.predicate_key or dep_key in canonical_key(c.normalized_claim)
+            ]
+            if fallback:
+                matches = [fallback[0]]
+        for match in matches:
+            if match.id not in seen:
+                seen.add(match.id)
+                resolved.append(match.id)
+    return resolved
 
 
 def resolve_decision(
@@ -309,90 +428,90 @@ def resolve_decision(
         else:
             target_memories = compatible_targets
 
-    # 4. Out-of-order temporal rule (Hard Rule #9)
-    if final_decision in ("REPLACE", "MODIFY") and target_memories:
-        active_targets = [t for t in target_memories if t.status == "active"]
-        older_targets = [
-            t
-            for t in active_targets
-            if valid_from is not None
-            and t.valid_from is not None
-            and compare_timestamps(valid_from, t.valid_from) == -1
-        ]
-        if older_targets:
-            newest_active = max(
-                older_targets,
-                key=lambda item: item.valid_from or "",
+    # 4. Out-of-order temporal rule (Hard Rule #9) — runs across matching candidates too
+    older_targets, ooo_bound_valid_to = _find_out_of_order_conflicts(
+        claim=claim,
+        valid_from=valid_from,
+        merged_ctx=merged_ctx,
+        candidates=candidates,
+        target_memories=target_memories,
+        final_decision=final_decision,
+        proposal=proposal,
+    )
+    if older_targets:
+        newest_active = max(
+            older_targets,
+            key=lambda item: item.valid_from or "",
+        )
+        final_decision = "COEXIST"
+        new_memory_status = "superseded"
+        new_valid_to = ooo_bound_valid_to or newest_active.valid_from
+        root_memory_id = newest_active.root_memory_id or newest_active.id
+        final_status_tag = "policy_out_of_order_historical"
+        final_reason = (
+            f"Out-of-order temporal backfill: incoming valid_from ({valid_from}) is older "
+            f"than active memory {newest_active.id} ({newest_active.valid_from}); "
+            "stored as closed historical interval without superseding active truth."
+        )
+        pending_edges.append(
+            PendingEdge(
+                from_memory_id=newest_active.id,
+                to_memory_id=new_memory_id,
+                relation_type="SUPERSEDES",
+                reason=final_reason,
+                confidence=proposal.confidence,
             )
-            final_decision = "COEXIST"
-            new_memory_status = "superseded"
-            new_valid_to = newest_active.valid_from
-            root_memory_id = newest_active.root_memory_id or newest_active.id
-            final_status_tag = "policy_out_of_order_historical"
-            final_reason = (
-                f"Out-of-order temporal backfill: incoming valid_from ({valid_from}) is older "
-                f"than active memory {newest_active.id} ({newest_active.valid_from}); "
-                "stored as closed historical interval without superseding active truth."
-            )
-            pending_edges.append(
-                PendingEdge(
-                    from_memory_id=newest_active.id,
-                    to_memory_id=new_memory_id,
-                    relation_type="SUPERSEDES",
-                    reason=final_reason,
-                    confidence=proposal.confidence,
+        )
+    elif final_decision in ("REPLACE", "MODIFY") and target_memories:
+        # Standard chronological REPLACE or MODIFY
+        close_at = valid_from or ingested_at
+        if final_decision == "REPLACE":
+            for target in target_memories:
+                if target.status == "active":
+                    updates.append(
+                        MemoryIntervalUpdate(
+                            memory_id=target.id,
+                            new_status="superseded",
+                            valid_to=close_at,
+                            updated_at=ingested_at,
+                        )
+                    )
+                pending_edges.append(
+                    PendingEdge(
+                        from_memory_id=new_memory_id,
+                        to_memory_id=target.id,
+                        relation_type="SUPERSEDES",
+                        reason=final_reason,
+                        confidence=proposal.confidence,
+                    )
                 )
-            )
+            root_memory_id = target_memories[0].root_memory_id or target_memories[0].id
         else:
-            # Standard chronological REPLACE or MODIFY
-            close_at = valid_from or ingested_at
-            if final_decision == "REPLACE":
-                for target in target_memories:
-                    if target.status == "active":
-                        updates.append(
-                            MemoryIntervalUpdate(
-                                memory_id=target.id,
-                                new_status="superseded",
-                                valid_to=close_at,
-                                updated_at=ingested_at,
-                            )
-                        )
-                    pending_edges.append(
-                        PendingEdge(
-                            from_memory_id=new_memory_id,
-                            to_memory_id=target.id,
-                            relation_type="SUPERSEDES",
-                            reason=final_reason,
-                            confidence=proposal.confidence,
+            # MODIFY: preserve parent context & details while closing prior version
+            primary = target_memories[0]
+            merged_ctx = normalize_context_tags({**primary.context_tags, **merged_ctx})
+            root_memory_id = primary.root_memory_id or primary.id
+            if primary.object_value.lower() not in normalized_claim:
+                normalized_claim = f"{normalized_claim} (refines: {primary.normalized_claim})"
+            for target in target_memories:
+                if target.status == "active":
+                    updates.append(
+                        MemoryIntervalUpdate(
+                            memory_id=target.id,
+                            new_status="modified",
+                            valid_to=close_at,
+                            updated_at=ingested_at,
                         )
                     )
-                root_memory_id = target_memories[0].root_memory_id or target_memories[0].id
-            else:
-                # MODIFY: preserve parent context & details while closing prior version
-                primary = target_memories[0]
-                merged_ctx = normalize_context_tags({**primary.context_tags, **merged_ctx})
-                root_memory_id = primary.root_memory_id or primary.id
-                if primary.object_value.lower() not in normalized_claim:
-                    normalized_claim = f"{normalized_claim} (refines: {primary.normalized_claim})"
-                for target in target_memories:
-                    if target.status == "active":
-                        updates.append(
-                            MemoryIntervalUpdate(
-                                memory_id=target.id,
-                                new_status="modified",
-                                valid_to=close_at,
-                                updated_at=ingested_at,
-                            )
-                        )
-                    pending_edges.append(
-                        PendingEdge(
-                            from_memory_id=new_memory_id,
-                            to_memory_id=target.id,
-                            relation_type="MODIFIES",
-                            reason=final_reason,
-                            confidence=proposal.confidence,
-                        )
+                pending_edges.append(
+                    PendingEdge(
+                        from_memory_id=new_memory_id,
+                        to_memory_id=target.id,
+                        relation_type="MODIFIES",
+                        reason=final_reason,
+                        confidence=proposal.confidence,
                     )
+                )
 
     if final_decision == "COEXIST" and not pending_edges and target_memories:
         rel: RelationType = proposal.relation_type or "COEXISTS_WITH"
@@ -407,9 +526,15 @@ def resolve_decision(
                 )
             )
 
-    # 5. Materialize explicit dependency edges (deduplicated)
+    # 5. Materialize explicit & deterministic dependency edges (deduplicated)
     seen_dep_edges = {(e.to_memory_id, e.relation_type) for e in pending_edges}
-    for dep_id in proposal.dependency_targets:
+    deterministic_dep_ids = _resolve_deterministic_dependency_ids(
+        claim=claim,
+        candidates=candidates,
+        merged_ctx=merged_ctx,
+        final_decision=final_decision,
+    )
+    for dep_id in [*proposal.dependency_targets, *deterministic_dep_ids]:
         if (dep_id, "DEPENDS_ON") not in seen_dep_edges:
             pending_edges.append(
                 PendingEdge(

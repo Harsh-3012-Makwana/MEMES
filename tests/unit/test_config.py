@@ -99,3 +99,111 @@ def test_list_openai_compat_models_handles_invalid_json(monkeypatch: object) -> 
     assert status == "ERROR"
     assert models == []
     assert err == "Invalid JSON from /models"
+
+
+def test_per_provider_max_tokens_and_reasoning_effort_defaults() -> None:
+    """Reasoning models get 1500+low defaults unless overridden; Mistral Small gets none+512."""
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        GROQ_MODEL="openai/gpt-oss-120b",
+        GEMINI_MODEL="gemini-3.5-flash",
+        MISTRAL_MODEL="mistral-small-2603",
+        OPENROUTER_MODEL="google/gemma-4-31b-it:free",
+        CEREBRAS_MODEL="llama3.3-70b",
+        GITHUB_MAX_TOKENS=768,
+        GITHUB_MODEL="gpt-4o-mini",
+    )
+    by_name = {p.name: p for p in settings.get_provider_registry()}
+    assert by_name["groq"].max_tokens == 1500
+    assert by_name["groq"].reasoning_effort == "low"
+    assert by_name["gemini"].max_tokens == 1500
+    assert by_name["gemini"].reasoning_effort == "low"
+    assert by_name["openrouter"].max_tokens == 1500
+    assert by_name["openrouter"].reasoning_effort == "low"
+    assert by_name["mistral"].max_tokens == 512
+    assert by_name["mistral"].reasoning_effort == "none"
+    assert by_name["cerebras"].max_tokens == 512
+    assert by_name["cerebras"].reasoning_effort is None
+    assert by_name["github_models"].max_tokens == 768
+
+
+def test_verify_report_caps_at_40_and_github_stub_diagnosis(monkeypatch: object) -> None:
+    """Default verification output caps at 40 models and diagnoses retired GitHub stub."""
+    models_55 = [f"m_{i:02d}" for i in range(55)]
+    rep_capped = format_verification_report(
+        [
+            ProviderVerificationResult(
+                provider="openrouter",
+                key_present=True,
+                status="OK",
+                models=models_55,
+            )
+        ],
+        limit_per_provider=40,
+    )
+    assert "models_count=55" in rep_capped
+    assert "* m_39" in rep_capped
+    assert "* m_40" not in rep_capped
+    assert "15 more; pass --provider openrouter for full list" in rep_capped
+
+    rep_full = format_verification_report(
+        [
+            ProviderVerificationResult(
+                provider="openrouter",
+                key_present=True,
+                status="OK",
+                models=models_55,
+            )
+        ],
+        limit_per_provider=None,
+    )
+    assert "* m_54" in rep_full
+
+    gh = ProviderConfig(
+        name="github_models",
+        provider_type="openai_compatible",
+        base_url="https://models.github.ai/inference",
+        api_key_env_var="GITHUB_TOKEN",
+        priority=5,
+    )
+    transport = httpx.MockTransport(lambda req: httpx.Response(status_code=200, text="OK\r\n"))
+    orig_client = httpx.Client
+
+    class PatchedClient(httpx.Client):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            kwargs["transport"] = transport
+            super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+
+    assert hasattr(monkeypatch, "setattr")
+    monkeypatch.setattr(httpx, "Client", PatchedClient)  # type: ignore[attr-defined]
+    try:
+        st, mods, err = _list_openai_compat_models(gh, "fake-gh-pat", 5.0)
+    finally:
+        monkeypatch.setattr(httpx, "Client", orig_client)  # type: ignore[attr-defined]
+    assert st == "ERROR"
+    assert mods == []
+    assert err is not None and "retired" in err.lower()
+
+
+def test_github_models_retired_and_excluded_from_failover() -> None:
+    """github_models must remain retired, disabled, and excluded from LLMGateway failover."""
+    from memorymesh.llm.gateway import LLMGateway
+
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        GITHUB_TOKEN="ghp-fake",
+        GITHUB_MODEL="gpt-4o-mini",
+        GITHUB_ENABLED=True,
+        GROQ_API_KEY="gsk-fake",
+        GROQ_MODEL="openai/gpt-oss-120b",
+        GROQ_ENABLED=True,
+    )
+    by_name = {p.name: p for p in settings.get_provider_registry()}
+    gh = by_name["github_models"]
+    assert gh.retired is True
+    assert gh.enabled is False
+    assert "retired july 30, 2026" in gh.rate_limit_note.lower()
+
+    gateway = LLMGateway(settings=settings)
+    candidates = gateway._get_candidate_providers()
+    assert [cfg.name for cfg, _ in candidates] == ["groq"]
