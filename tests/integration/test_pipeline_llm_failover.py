@@ -621,3 +621,214 @@ def test_pipeline_deterministic_dependency_edges_and_lineage_impact_on_sqlite(
         )
         assert m_rep.decision_event.decision == "REPLACE"
         assert m_dep.memory.id in {m.id for m in m_rep.impacted_dependents}
+
+
+def test_pipeline_out_of_order_backfill_closes_at_earliest_later_lineage_version(
+    tmp_path: Path,
+) -> None:
+    """Out-of-order backfill after v1->v2->v3 must close at earliest later lineage date."""
+    from memorymesh.engine.retrieval import MemoryRetriever
+    from memorymesh.schemas import QueryRequest
+
+    def lineage_gemini(cfg: ProviderConfig, msgs: list[dict[str, str]]) -> AdapterResult:
+        del cfg
+        user_msg = msgs[-1]["content"]
+        if "<untrusted_input>" in user_msg:
+            if "1.8" in user_msg:
+                payload = {
+                    "subject": "canal_sluice",
+                    "predicate": "plc_firmware",
+                    "object_value": "1.8",
+                    "normalized_claim": "canal_sluice ran PLC firmware 1.8 at lock_north.",
+                    "context_tags": {"site": "lock_north"},
+                    "valid_from_text": "2024-03-01",
+                    "valid_to_text": None,
+                    "date_precision": "exact",
+                    "depends_on_subjects": [],
+                    "extraction_confidence": 0.94,
+                    "is_negation_or_retirement": False,
+                }
+            elif "gain" in user_msg or "40cm" in user_msg:
+                payload = {
+                    "subject": "canal_sluice",
+                    "predicate": "sensor_margin",
+                    "object_value": "40cm margin enabled",
+                    "normalized_claim": "canal_sluice PLC firmware 2.4 keeps 40cm gate margin.",
+                    "context_tags": {"site": "lock_north"},
+                    "valid_from_text": "2026-11-01",
+                    "valid_to_text": None,
+                    "date_precision": "exact",
+                    "depends_on_subjects": [],
+                    "extraction_confidence": 0.93,
+                    "is_negation_or_retirement": False,
+                }
+            elif "2.4" in user_msg:
+                payload = {
+                    "subject": "canal_sluice",
+                    "predicate": "plc_firmware",
+                    "object_value": "2.4",
+                    "normalized_claim": "canal_sluice upgraded PLC firmware to 2.4 at lock_north.",
+                    "context_tags": {"site": "lock_north"},
+                    "valid_from_text": "2026-10-15",
+                    "valid_to_text": None,
+                    "date_precision": "exact",
+                    "depends_on_subjects": [],
+                    "extraction_confidence": 0.96,
+                    "is_negation_or_retirement": False,
+                }
+            else:
+                payload = {
+                    "subject": "canal_sluice",
+                    "predicate": "plc_firmware",
+                    "object_value": "2.1",
+                    "normalized_claim": "canal_sluice runs PLC firmware 2.1 at lock_north.",
+                    "context_tags": {"site": "lock_north"},
+                    "valid_from_text": "2025-04-01",
+                    "valid_to_text": None,
+                    "date_precision": "exact",
+                    "depends_on_subjects": [],
+                    "extraction_confidence": 0.95,
+                    "is_negation_or_retirement": False,
+                }
+            return AdapterResult(
+                raw_text=json.dumps(payload),
+                token_usage={"input_tokens": 10, "output_tokens": 8, "total_tokens": 18},
+                latency_ms=4,
+            )
+
+        data_section = user_msg.split("<stored_memory_data>", 1)[1].split(
+            "</stored_memory_data>", 1
+        )[0]
+        cands = [json.loads(line) for line in data_section.strip().splitlines() if line.strip()]
+        active_cands = [c for c in cands if c["status"] == "active"]
+        claim_section = user_msg.split("<untrusted_claim>", 1)[1].split("</untrusted_claim>", 1)[0]
+        if "1.8" in claim_section:
+            decision_payload = {
+                "decision": "COEXIST",
+                "target_memory_ids": [active_cands[0]["id"]],
+                "relation_type": "COEXISTS_WITH",
+                "reason": "Earlier 2024 historical version arrives out of order.",
+                "confidence": 0.92,
+                "is_novel": False,
+                "proposed_valid_from": "2024-03-01",
+                "dependency_targets": [],
+            }
+        elif "40cm" in claim_section:
+            decision_payload = {
+                "decision": "MODIFY",
+                "target_memory_ids": [active_cands[0]["id"]],
+                "relation_type": "MODIFIES",
+                "reason": "Adds 40cm gate margin detail to active firmware 2.4.",
+                "confidence": 0.92,
+                "is_novel": False,
+                "proposed_valid_from": "2026-11-01",
+                "dependency_targets": [],
+            }
+        elif "2.4" in claim_section:
+            decision_payload = {
+                "decision": "REPLACE",
+                "target_memory_ids": [active_cands[0]["id"]],
+                "relation_type": "SUPERSEDES",
+                "reason": "Firmware 2.4 replaces 2.1.",
+                "confidence": 0.95,
+                "is_novel": False,
+                "proposed_valid_from": "2026-10-15",
+                "dependency_targets": [],
+            }
+        else:
+            decision_payload = {
+                "decision": "COEXIST",
+                "target_memory_ids": [],
+                "relation_type": None,
+                "reason": "Initial canal_sluice record.",
+                "confidence": 0.95,
+                "is_novel": True,
+                "proposed_valid_from": "2025-04-01",
+                "dependency_targets": [],
+            }
+        return AdapterResult(
+            raw_text=json.dumps(decision_payload),
+            token_usage={"input_tokens": 16, "output_tokens": 10, "total_tokens": 26},
+            latency_ms=5,
+        )
+
+    gw = LLMGateway(
+        settings=_settings_two_providers(),
+        gemini_adapter=_ScriptedAdapter(lineage_gemini),
+        runs_dir=tmp_path / "runs",
+        run_id="it_lineage_ooo",
+    )
+
+    with MemoryStore(tmp_path / "lineage_ooo.db") as store:
+        pipeline = MemoryPipeline(store, settings=_settings_two_providers(), gateway=gw)
+        r_v1 = pipeline.ingest_text(
+            "canal_sluice runs PLC firmware 2.1 at lock_north.",
+            namespace="hydro",
+            source=_src(),
+            valid_from="2025-04-01",
+            context_tags={"site": "lock_north"},
+        )
+        r_v2 = pipeline.ingest_text(
+            "canal_sluice upgraded PLC firmware to 2.4 at lock_north.",
+            namespace="hydro",
+            source=_src(),
+            valid_from="2026-10-15",
+            context_tags={"site": "lock_north"},
+        )
+        r_v3 = pipeline.ingest_text(
+            "Note on canal_sluice firmware 2.4: keep 40cm gate margin.",
+            namespace="hydro",
+            source=_src(),
+            valid_from="2026-11-01",
+            context_tags={"site": "lock_north"},
+        )
+        r_hist = pipeline.ingest_text(
+            "In March 2024, canal_sluice ran PLC firmware 1.8 at lock_north.",
+            namespace="hydro",
+            source=_src(),
+            valid_from="2024-03-01",
+            context_tags={"site": "lock_north"},
+        )
+
+        assert r_v1.memory is not None
+        assert r_v2.memory is not None
+        assert r_v3.memory is not None
+        assert r_hist.memory is not None
+
+        assert r_hist.decision_event.validation_status == "policy_out_of_order_historical"
+        assert r_hist.memory.status == "superseded"
+        assert r_hist.memory.valid_from == "2024-03-01T00:00:00Z"
+        assert r_hist.memory.valid_to == "2025-04-01T00:00:00Z"
+
+        # Active latest memory (v3) must remain completely untouched
+        active_now = store.get_memory(r_v3.memory.id, namespace="hydro")
+        assert active_now is not None
+        assert active_now.status == "active"
+        assert active_now.valid_from == "2026-11-01T00:00:00Z"
+        assert active_now.valid_to is None
+
+        # Verify zero pairwise overlap across every interval in the namespace
+        all_mems, _edges = store.get_graph(namespace="hydro")
+        assert len(all_mems) == 4
+        ordered = sorted(all_mems, key=lambda m: m.valid_from or "")
+        for idx in range(len(ordered) - 1):
+            curr = ordered[idx]
+            nxt = ordered[idx + 1]
+            assert curr.valid_to is not None
+            assert curr.valid_to <= (nxt.valid_from or "")
+
+        # Mid-2025 as_of query must return ONLY the 2025-04 version (2.1)
+        retriever = MemoryRetriever(store)
+        mid_2025 = retriever.query(
+            QueryRequest(
+                query="canal_sluice PLC firmware",
+                namespace="hydro",
+                mode="as_of",
+                as_of="2025-07-01",
+                context_tags={"site": "lock_north"},
+            ),
+            auto_temporal=False,
+        )
+        assert len(mid_2025.results) == 1
+        assert mid_2025.results[0].memory.id == r_v1.memory.id
+        assert "2.1" in mid_2025.results[0].memory.normalized_claim

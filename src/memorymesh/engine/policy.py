@@ -210,35 +210,47 @@ def _find_out_of_order_conflicts(
             ):
                 matched[target.id] = target
 
-    if matched:
-        newest = max(matched.values(), key=lambda item: item.valid_from or "")
-        return list(matched.values()), newest.valid_from
+    if not matched:
+        # Lineage fallback: earlier matching predicate was superseded into a newer active memory
+        for cand in candidates:
+            if (
+                cand.status != "active"
+                and cand.subject_key == incoming_subj
+                and cand.predicate_key == incoming_pred
+                and context_relation(cand.context_tags, merged_ctx) != "disjoint"
+                and cand.valid_from is not None
+                and compare_timestamps(valid_from, cand.valid_from) == -1
+            ):
+                root_key = cand.root_memory_id or cand.id
+                for other in candidates:
+                    if (
+                        other.status == "active"
+                        and (other.root_memory_id == root_key or other.id == root_key)
+                        and context_relation(other.context_tags, merged_ctx) != "disjoint"
+                        and other.valid_from is not None
+                        and compare_timestamps(valid_from, other.valid_from) == -1
+                    ):
+                        matched[other.id] = other
 
-    # Lineage fallback: earlier matching predicate was superseded into a newer active memory
-    for cand in candidates:
-        if (
-            cand.status != "active"
-            and cand.subject_key == incoming_subj
-            and cand.predicate_key == incoming_pred
-            and context_relation(cand.context_tags, merged_ctx) != "disjoint"
-            and cand.valid_from is not None
-            and compare_timestamps(valid_from, cand.valid_from) == -1
-        ):
-            root_key = cand.root_memory_id or cand.id
-            active_descendants = [
-                other
-                for other in candidates
-                if other.status == "active"
-                and (other.root_memory_id == root_key or other.id == root_key)
-                and context_relation(other.context_tags, merged_ctx) != "disjoint"
-                and other.valid_from is not None
-                and compare_timestamps(valid_from, other.valid_from) == -1
-            ]
-            if active_descendants:
-                newest_desc = max(active_descendants, key=lambda item: item.valid_from or "")
-                return [newest_desc], cand.valid_from
+    if not matched:
+        return [], None
 
-    return [], None
+    # Close historical interval at the EARLIEST later valid_from across the lineage/attribute
+    # so out-of-order backfills after v1 -> v2 -> v3 never overlap v1 or intermediate versions.
+    lineage_roots = {item.root_memory_id or item.id for item in matched.values()}
+    later_in_lineage = [
+        cand
+        for cand in candidates
+        if cand.valid_from is not None
+        and compare_timestamps(valid_from, cand.valid_from) == -1
+        and context_relation(cand.context_tags, merged_ctx) != "disjoint"
+        and (
+            (cand.root_memory_id or cand.id) in lineage_roots
+            or (cand.subject_key == incoming_subj and cand.predicate_key == incoming_pred)
+        )
+    ]
+    earliest = min(later_in_lineage or matched.values(), key=lambda item: item.valid_from or "")
+    return list(matched.values()), earliest.valid_from
 
 
 def _resolve_deterministic_dependency_ids(
