@@ -46,23 +46,25 @@ MemoryMesh is a conflict-aware long-term memory engine for AI agents and solo/te
 13. **Plain-language explanations**: Explain every major architectural choice simply so the solo developer can defend it to hackathon judges.
 
 ## Commands
-*(Planned commands for the scaffold once Day 1 plan is approved — `uv run` is used directly because `make` and `node` are not installed on this Windows machine.)*
+*(Commands verified for this Windows environment — `uv run python -m ...` is used; `make` and `node` are not installed on this machine.)*
 - **Setup env & deps**: `uv sync`
 - **Verify provider models**: `uv run python -m memorymesh.llm.verify_providers`
+- **Smoke test enabled providers**: `uv run python -m memorymesh.llm.smoke_test`
 - **Lint & format check**: `uv run ruff check .` and `uv run ruff format --check .`
-- **Typecheck**: `uv run mypy src`
-- **Run test suite**: `uv run pytest`
-- **Dev evaluation (per-provider vs baseline)**:
+- **Typecheck**: `uv run python -m mypy src` *(note: Windows Application Control may block compiled `mypy` `.pyd` binaries depending on host policy)*
+- **Run test suite**: `uv run python -m pytest -v` *(note: `tests/integration/test_api.py` uses Starlette `TestClient` loopback sockets and must run outside restricted sandboxes)*
+- **Dev evaluation (per-provider vs baseline, uses frozen `decide_v2` default)**:
   - `uv run python -m memorymesh.eval.run --split dev --engine rule_baseline`
   - `uv run python -m memorymesh.eval.run --split dev --engine llm --provider <provider_name>`
 - **Frozen test evaluation (milestone/final verification only)**:
-  - `uv run python -m memorymesh.eval.run --split test --engine llm`
-- **Run API server**: `uv run uvicorn memorymesh.api.app:app --reload`
+  - `uv run python -m memorymesh.eval.run --split test --engine llm --allow-frozen-test`
+- **Run API & UI server**:
+  - `$env:MEMORYMESH_ENABLE_DEMO_ENDPOINTS="true"; uv run uvicorn memorymesh.api.app:app --host 127.0.0.1 --port 8000` (then open `http://127.0.0.1:8000/`)
 
 ## Decisions
 - **2026-12-01 — Monolith & SQLite-first architecture**: Use a modular FastAPI monolith + SQLite (`WAL` + `FTS5`) for memories, edges, provenance, and audit events instead of Postgres + Neo4j + Qdrant to guarantee ACID transitions within a 5-day solo timeline. Skip embeddings unless measured candidate `recall@5 < 0.90`. See [architecture.md](file:///c:/Users/Harsh/Documents/SNH/MemoryMesh%20Conflict-Aware%20Long-Term%20AI%20Memory/docs/architecture.md).
 - **2026-12-01 — Multi-provider `LLMGateway` + uniform deterministic resolver**: Support 5–7 free-tier providers (Gemini + OpenAI-compatible endpoints via `httpx`) with priority failover, per-provider cooldowns, uniform Pydantic validation, provider/model logging, and deterministic policy/temporal resolution, ending in `rule_fallback`. See [architecture.md](file:///c:/Users/Harsh/Documents/SNH/MemoryMesh%20Conflict-Aware%20Long-Term%20AI%20Memory/docs/architecture.md).
-- **2026-12-01 — Zero-build static frontend (Day 2 UI check-in -> Day 3 skeleton)**: `node` is not installed locally. Serve static HTML/CSS/Vanilla JS from FastAPI; stop at end of Day 2 for user UI design approval before building the skeleton on Day 3.
+- **2026-12-02 — Zero-build static frontend (Step 3B implemented) & frozen `decide_v2` default**: `node` is not installed locally and blocked by Windows Application Control. Built zero-build static HTML/CSS/Vanilla JS UI in `frontend/` with vendored `d3@7.9.0` (`d3.min.js`) and `dagre@0.8.5` (`dagre.min.js`), dark infinite-canvas node-graph editor, bottom `as_of` time-travel slider, Compare tab, and live/recorded badges served by FastAPI. Set `decide_v2` (`MEMORYMESH_DECIDE_PROMPT_NAME`) as the frozen default decision prompt in config.
 - **2026-12-01 — Eval hygiene (`is_novel`, out-of-order safety, verified labels)**: Separate novel facts (`is_novel`) from candidate-bearing `COEXIST` cases; enforce out-of-order historical backfill without overwriting newer active facts; keep eval sets small (~40 dev / ~20 test) so every label is human-verified. See [problem-framing.md](file:///c:/Users/Harsh/Documents/SNH/MemoryMesh%20Conflict-Aware%20Long-Term%20AI%20Memory/docs/problem-framing.md).
 - *Reference materials live in `docs/reference/` ([MemoryMesh_Idea_and_Rules.txt](file:///c:/Users/Harsh/Documents/SNH/MemoryMesh%20Conflict-Aware%20Long-Term%20AI%20Memory/docs/reference/MemoryMesh_Idea_and_Rules.txt), [How_to_Use_20_Layer_Playbook_in_Antigravity.txt](file:///c:/Users/Harsh/Documents/SNH/MemoryMesh%20Conflict-Aware%20Long-Term%20AI%20Memory/docs/reference/How_to_Use_20_Layer_Playbook_in_Antigravity.txt), [AI-ML-Production-Playbook_H.pdf](file:///c:/Users/Harsh/Documents/SNH/MemoryMesh%20Conflict-Aware%20Long-Term%20AI%20Memory/docs/reference/AI-ML-Production-Playbook_H.pdf)).*
 - *Decision records & experiment logs will be recorded in `docs/decisions/` and `docs/experiments.md` as implementation proceeds.*

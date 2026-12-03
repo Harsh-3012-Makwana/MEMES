@@ -325,7 +325,7 @@ def test_pipeline_malformed_json_twice_fails_over_and_persists_replace(tmp_path:
         assert r2.decision_event.decision_engine == "llm"
         assert r2.decision_event.provider == "groq"
         assert r2.decision_event.model_version == "groq-fake-test"
-        assert r2.decision_event.prompt_version == "decide_v1"
+        assert r2.decision_event.prompt_version == "decide_v2"
         assert r2.decision_event.token_usage["total_tokens"] == 56
 
         old = store.get_memory(r1.memory.id, namespace="fail")

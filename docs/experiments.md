@@ -104,3 +104,33 @@
 2. **Out-of-order deterministic backfill**: Closing historical intervals `[valid_from, active.valid_from)` with `status="superseded"` whenever an active candidate shares `(subject, predicate, compatible context)` (or is linked in `target_memory_ids` on the same subject) — even when the LLM predicts `COEXIST` — immediately fixed `dev_08` and `dev_36` (`ooo_ok` `0/2 -> 2/2`) without overwriting active `CockroachDB` or `OpenSearch` memories.
 3. **`decide_v2` prompt impact (`0.8000 -> 0.9500` Accuracy, `0.6564 -> 0.9333` Macro-F1)**: Clarifying `MODIFY` vs `COEXIST` on same-subject/same-context refinements lifted `MODIFY` recall from **`0/7` (`0.0000`) -> `5/7` (`0.7143`)** (Precision `1.0000`, F1 `0.8333`) and fixed `dev_03` (`REPLACE -> REPLACE`, raising `REPLACE` recall to `8/8 = 1.0000` and `imp_ok` to `2/2`). Remaining `2` failures on `dev` are `dev_18` (`extract_v1` extracted `subject="Priya"` vs `dev_17` `subject="Maya"`) and `dev_26` (Swift 6 strict concurrency setting on `ios_client`).
 4. **Latency measurement hygiene**: Excluding `sleep_seconds` and `429 Retry-After` waits gives clean successful single-call API latencies (`n=74`: `p50=1084.0ms, p95=1548.0ms` on `v1`, `p50=1172.0ms, p95=1839.0ms` on `v2`; per-case non-wait ingest `p50=2362.2ms, p95=3529.4ms` on `v2`). Note `decide_v2`'s longer prompt (~3.7k tokens/call) hit 9 transient HTTP `429` TPM limits against Groq's free tier, all recovered cleanly via `Retry-After` backoff with `0` fallbacks.
+
+---
+
+## Run 4 — Frozen `decide_v2` Multi-Provider Dev Eval (`eval/dev.jsonl`, 40 cases)
+
+- **Date**: 2026-12-02
+- **Frozen Default Config**: `MEMORYMESH_EXTRACT_PROMPT_NAME=extract_v1`, `MEMORYMESH_DECIDE_PROMPT_NAME=decide_v2` (from Run 3 onward).
+- **Exact Command**:
+  ```powershell
+  uv run python -m memorymesh.eval.run --split dev --engine llm --providers nvidia_nim,gemini,openrouter --sleep-seconds 3.0 --openrouter-max-calls 44 --json-out runs/eval_dev_part1_suite.json
+  ```
+- **Disabled Providers (not benchmarked)**: `mistral` and `huggingface` are **unavailable on free tier** (HTTP `402` Payment Required; disabled in config). `github_models` is retired (July 30, 2026) and removed from active failover.
+
+### Measured Per-Provider Table Next to Groq `decide_v2` & `rule_baseline` (`eval/dev.jsonl`, 40 cases)
+
+| Provider / Engine (`decide_v2` unless noted) | Cases | Accuracy | Macro-F1 (non-novel) | REPLACE Recall | MODIFY Recall | COEXIST Recall (non-novel) | REJECT Recall | `ooo_ok` (all / targets) | `imp_ok` (all / targets) | Temporal Acc | Call p50 / p95 (ms, excl. waits) | Errors (`401/429/JSON/Trunc/Timeout/Other`) | Live vs Fallback Breakdown (40 cases) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: | ---: | :---: | :---: | :--- |
+| `rule_baseline` (`none`) | 40/40 | 0.5750 | 0.4544 | 0.1250 (1/8) | 0.1429 (1/7) | 1.0000 (9/9) | 0.6667 (4/6) | 38/40 (`0/2`) | 38/40 (`0/2`) | 0.4000 | 1.0 / 1.2 | 0/0/0/0/0/0 | Deterministic baseline (`0` LLM) |
+| `groq` (`openai/gpt-oss-120b`, *Run 3 baseline*) | 40/40 | **0.9500** | **0.9333** | **1.0000 (8/8)** | **0.7143 (5/7)** | **1.0000 (9/9)** | **1.0000 (6/6)** | **40/40 (`2/2`)** | **40/40 (`2/2`)** | **0.7000** | 1172.0 / 1839.0 | 0/9/0/0/0/0 | `37/40` live `llm:groq` + `3/40` `policy_guard` (**0 fallbacks**) |
+| `gemini` (`gemini-3.5-flash-lite`) *(had fallbacks)* | 40/40 | 0.8500 | 0.8154 | 0.6250 (5/8) | 0.7143 (5/7) | 1.0000 (9/9) | 0.8333 (5/6) | **40/40 (`2/2`)** | 39/40 (`1/2`) | 0.6000 | 1201.0 / 1886.0 *(n=46)* | 0/0/0/0/0/3 *(HTTP 503)* | **`22/40` live `llm:gemini` + `3/40` `policy_guard` + `15/40` `rule_fallback`** (`84` live stage attempts, `17` extract cache hits, `38` stage fallbacks) |
+| `nvidia_nim` (`nvidia/nemotron-3.5-lightning-30b-a3b`) *(had fallbacks)* | 40/40 | 0.5750 | 0.4544 | 0.1250 (1/8) | 0.1429 (1/7) | 1.0000 (9/9) | 0.6667 (4/6) | 38/40 (`0/2`) | 38/40 (`0/2`) | 0.4000 | 12465.0 / 12465.0 *(n=1)* | 0/0/0/16/5/0 | **`0/40` live `decide` cases (`37/40` `rule_fallback` + `3/40` `policy_guard`)**; only `1/101` stage calls (`extract`) succeeded, `100` stage fallbacks — mirrors `rule_baseline` |
+| `openrouter` (`google/gemma-4-31b-it:free`) | 0/40 *(rejected)* | — | — | — | — | — | — | — | — | — | — | 0/1/0/0/0/0 *(HTTP 429)* | Rejected immediately on HTTP `429`; `0/40` cases completed |
+
+### Honest Notes on Run 4 Fallbacks & Provider Health
+
+- **`gemini` (`gemini-3.5-flash-lite`) had fallbacks**: `15/40` cases degraded to `rule_fallback` after three transient HTTP `503` errors (`60s` cooldown each), accounting for **all 6 failed cases** (`dev_13`, `dev_14`, `dev_17`, `dev_26`, `dev_39`, `dev_40`). On the **`22/40` cases decided live by Gemini + `3/40` `policy_guard` (`25/40` non-fallback cases), Gemini scored `25/25` (`100%`)**, including `dev_03` (`imp_ok=True`) and `ooo_ok=2/2`.
+- **`nvidia_nim` (`nvidia/nemotron-3.5-lightning-30b-a3b`) had fallbacks on virtually every call**: Despite `max_tokens=1500` and `reasoning_effort=None`, the model hit `16` `finish_reason=length` truncations and `5` HTTP `15s` timeouts (`100` stage fallbacks across `101` attempts), leaving **`0/40` decision stages executed live on `nvidia_nim`** (`37/40` `rule_fallback` + `3/40` `policy_guard`, only `1` live extraction call succeeded). Its `0.5750` Accuracy matches `rule_baseline` strictly via fallback.
+- **`openrouter` (`google/gemma-4-31b-it:free`)**: Exhausted free daily quota before this run (`HTTP 429` on call #1); `0/40` cases completed.
+- **`mistral` / `huggingface`**: **Unavailable on free tier** (HTTP `402` Payment Required; disabled).
+

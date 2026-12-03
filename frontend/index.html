@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MemoryMesh — Conflict-Aware Long-Term AI Memory</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./vendor/d3.min.js" defer></script>
+  <script src="./vendor/dagre.min.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1>MemoryMesh</h1>
+          <p class="brand-sub">Conflict-Aware Temporal Memory Graph</p>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <label class="ns-control" for="namespace-input">
+          <span class="label-cap">Namespace</span>
+          <input id="namespace-input" type="text" value="demo" maxlength="64" pattern="[a-zA-Z0-9_-]{1,64}" spellcheck="false">
+          <button id="btn-load-ns" type="button" class="btn btn-ghost btn-sm">Load</button>
+        </label>
+
+        <nav class="tab-switch" aria-label="Workspace View">
+          <button id="tab-graph" type="button" class="tab-btn active" aria-pressed="true">Graph View</button>
+          <button id="tab-compare" type="button" class="tab-btn" aria-pressed="false">Compare vs Naive</button>
+        </nav>
+      </div>
+
+      <div class="header-status">
+        <span id="pill-health" class="status-pill neutral">API: checking...</span>
+        <span id="pill-provider" class="status-pill neutral">LLM: checking...</span>
+        <span id="pill-quota" class="status-pill neutral">Quota: --</span>
+        <button id="btn-refresh-all" type="button" class="btn btn-ghost btn-sm" title="Refresh graph & health">Refresh</button>
+      </div>
+    </header>
+
+    <!-- Banners -->
+    <div id="banner-stack" class="banner-stack" aria-live="polite">
+      <div id="error-banner" class="banner banner-error hidden" role="alert">
+        <span id="error-banner-text"></span>
+        <button id="btn-dismiss-error" type="button" class="btn-icon" aria-label="Dismiss error">&times;</button>
+      </div>
+      <div id="notice-banner" class="banner banner-notice hidden">
+        <span id="notice-banner-text"></span>
+        <button id="btn-dismiss-notice" type="button" class="btn-icon" aria-label="Dismiss notice">&times;</button>
+      </div>
+    </div>
+
+    <!-- Main 3-Pane Workspace -->
+    <div class="workspace">
+      <!-- Left Panel: Scripted 6-Step Demo + Free-Text Ingest -->
+      <aside class="left-panel panel">
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>6-Step Conflict Demo</h2>
+            <span id="demo-mode-badge" class="badge badge-muted hidden"></span>
+          </div>
+          <div class="demo-bulk-actions">
+            <button id="btn-demo-seed" type="button" class="btn btn-primary btn-sm">Seed / Replay All</button>
+            <button id="btn-demo-live" type="button" class="btn btn-secondary btn-sm">Run Live Fresh</button>
+            <button id="btn-demo-reset" type="button" class="btn btn-danger btn-sm">Reset</button>
+          </div>
+          <p class="helper-text">Run all 6 steps at once via <code>/demo/seed</code>, or step one-by-one below via live <code>/ingest</code>:</p>
+          <div id="demo-step-list" class="demo-step-list"></div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Ingest Statement</h2>
+            <span id="ingest-spinner" class="spinner hidden" aria-label="Ingesting statement"></span>
+          </div>
+          <form id="ingest-form" class="ingest-form">
+            <label class="field">
+              <span>Statement <small id="char-count" class="muted">0 / 2000</small></span>
+              <textarea id="ingest-text" rows="3" maxlength="2000" required placeholder="e.g. In Nov 2026, api_service migrated to Python 3.13 in production."></textarea>
+            </label>
+
+            <div class="field-row">
+              <label class="field">
+                <span>Source Name</span>
+                <input id="ingest-source-name" type="text" value="user_input" maxlength="100" required>
+              </label>
+              <label class="field">
+                <span>Source Type</span>
+                <select id="ingest-source-type">
+                  <option value="user_direct">user_direct</option>
+                  <option value="official_doc">official_doc</option>
+                  <option value="system_event">system_event</option>
+                  <option value="assistant_inferred">assistant_inferred</option>
+                  <option value="untrusted_external">untrusted_external</option>
+                </select>
+              </label>
+            </div>
+
+            <label class="field">
+              <span>Source Trust Score: <strong id="trust-value">0.85</strong></span>
+              <input id="ingest-trust" type="range" min="0" max="1" step="0.05" value="0.85">
+            </label>
+
+            <div class="field-row">
+              <label class="field">
+                <span>valid_from (optional)</span>
+                <input id="ingest-valid-from" type="text" placeholder="2026-10-01 or May 2024" maxlength="120">
+              </label>
+              <label class="field">
+                <span>Context Tags</span>
+                <input id="ingest-context" type="text" placeholder="env=prod, region=us" maxlength="240">
+              </label>
+            </div>
+
+            <label class="checkbox-row">
+              <input id="ingest-mirror-naive" type="checkbox" checked>
+              <span>Mirror to Naive Append-Only Store</span>
+            </label>
+
+            <button id="btn-ingest-submit" type="submit" class="btn btn-primary btn-full">
+              Ingest Claim
+            </button>
+          </form>
+        </section>
+      </aside>
+
+      <!-- Center Stage: Graph Canvas OR Compare Tab -->
+      <main class="center-stage">
+        <!-- View 1: Infinite Node-Graph Canvas -->
+        <section id="view-graph" class="graph-view">
+          <div class="canvas-toolbar">
+            <div class="toolbar-group">
+              <button id="btn-zoom-in" type="button" class="btn btn-ghost btn-xs" title="Zoom In">+</button>
+              <button id="btn-zoom-out" type="button" class="btn btn-ghost btn-xs" title="Zoom Out">-</button>
+              <button id="btn-fit-view" type="button" class="btn btn-ghost btn-xs">Fit</button>
+              <button id="btn-relayout" type="button" class="btn btn-ghost btn-xs">Re-layout</button>
+            </div>
+            <div class="toolbar-group legend-pills">
+              <span class="legend-item"><i class="dot dot-active"></i>active</span>
+              <span class="legend-item"><i class="dot dot-superseded"></i>superseded</span>
+              <span class="legend-item"><i class="dot dot-modified"></i>modified</span>
+              <span class="legend-item"><i class="line-dep"></i>depends_on</span>
+              <span class="legend-item"><i class="dot dot-impacted"></i>impacted</span>
+            </div>
+            <div class="toolbar-group">
+              <label class="checkbox-inline">
+                <input id="toggle-show-history" type="checkbox" checked>
+                <span>Show History</span>
+              </label>
+              <span id="graph-counts-pill" class="badge badge-muted">0 nodes / 0 edges</span>
+            </div>
+          </div>
+
+          <div id="canvas-wrap" class="canvas-wrap">
+            <!-- Animated Incoming-Fact Node Staging Card -->
+            <div id="incoming-stage" class="incoming-fact-card hidden" aria-live="polite">
+              <div class="incoming-head">
+                <span id="incoming-stage-label" class="incoming-kicker">Incoming Claim</span>
+                <span id="incoming-decision-badge" class="badge">...</span>
+              </div>
+              <p id="incoming-claim-text" class="incoming-text"></p>
+              <div id="incoming-meta-row" class="incoming-meta"></div>
+            </div>
+
+            <!-- Empty Canvas State -->
+            <div id="empty-canvas-state" class="empty-canvas">
+              <h3>No memories in this namespace yet</h3>
+              <p>Click <strong>Seed / Replay All</strong>, step through <strong>1–6</strong> on the left, or ingest your own statement to visualize conflict resolution.</p>
+              <div class="empty-actions">
+                <button id="btn-empty-seed" type="button" class="btn btn-primary btn-sm">Run 6-Step Conflict Demo</button>
+                <button id="btn-empty-step1" type="button" class="btn btn-secondary btn-sm">Start with Step 1</button>
+              </div>
+            </div>
+
+            <svg id="graph-svg" class="graph-svg" role="img" aria-label="Interactive MemoryMesh Graph"></svg>
+          </div>
+
+          <!-- Bottom as_of Time-Travel Dock -->
+          <div class="timetravel-bar">
+            <div class="tt-left">
+              <button id="btn-tt-live" type="button" class="btn btn-xs active">LIVE</button>
+              <span id="tt-status-label" class="tt-label">Showing current active truth</span>
+            </div>
+            <div class="tt-slider-wrap">
+              <input id="tt-slider" type="range" min="0" max="0" value="0" disabled aria-label="Time-travel as_of checkpoint slider">
+              <div id="tt-checkpoints" class="tt-checkpoints"></div>
+            </div>
+            <div class="tt-right">
+              <span id="tt-active-count" class="badge badge-muted">0 valid</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 2: Compare MemoryMesh vs Naive Append-Only -->
+        <section id="view-compare" class="compare-view hidden">
+          <form id="compare-form" class="compare-controls">
+            <input id="compare-query" type="text" value="api_service Python" placeholder="Query e.g. api_service Python" required>
+            <select id="compare-mode" aria-label="Query temporal mode">
+              <option value="current">mode: current</option>
+              <option value="as_of">mode: as_of (slider)</option>
+              <option value="historical">mode: historical</option>
+              <option value="all">mode: all</option>
+            </select>
+            <input id="compare-context" type="text" placeholder="Context tags e.g. env=prod" value="env=prod">
+            <button id="btn-compare-run" type="submit" class="btn btn-primary btn-sm">Compare</button>
+          </form>
+
+          <div class="compare-columns">
+            <div class="compare-col">
+              <div class="compare-col-head">
+                <h3>MemoryMesh (Conflict-Aware)</h3>
+                <span id="compare-mm-count" class="badge badge-coexist">0 hits</span>
+              </div>
+              <p class="helper-text">Enforces temporal intervals, context filters, trust bounds, and contradiction flags.</p>
+              <div id="compare-mm-list" class="compare-list"></div>
+            </div>
+
+            <div class="compare-col">
+              <div class="compare-col-head">
+                <h3 id="compare-naive-title">Append-only store (keyword retrieval, no conflict resolution)</h3>
+                <span id="compare-naive-count" class="badge badge-warn">0 hits</span>
+              </div>
+              <p class="helper-text">Blindly appends statements and returns stale, superseded, or conflicting entries together.</p>
+              <div id="compare-naive-list" class="compare-list"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Right Panel: Node Inspector & Audit Decision Cards -->
+      <aside class="right-panel panel">
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Node Inspector</h2>
+            <span id="inspector-node-id" class="mono-id muted">none selected</span>
+          </div>
+          <div id="inspector-empty" class="helper-text">Click any node in the graph to inspect provenance, validity intervals, trust score, and edges.</div>
+          <div id="inspector-body" class="inspector-body hidden"></div>
+        </section>
+
+        <section class="panel-section decisions-section">
+          <div class="section-head">
+            <h2>Decision Cards</h2>
+            <span id="decision-count-badge" class="badge badge-muted">0</span>
+          </div>
+          <div id="decisions-list" class="decisions-list"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+</body>
+</html>

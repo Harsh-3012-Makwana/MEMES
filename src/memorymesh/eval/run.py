@@ -465,6 +465,7 @@ def _sleep_for_provider(provider_name: str, base_sleep: float) -> float:
         return 0.0
     floors = {
         "groq": 6.0,
+        "nvidia_nim": 3.0,
         "gemini": 4.5,
         "openrouter": 3.2,
         "mistral": 1.5,
@@ -689,7 +690,7 @@ def evaluate_cases(
     replay_only: bool = False,
     sleep_seconds: float = 1.5,
     max_live_calls: int | None = None,
-    decide_prompt_name: str = "decide_v1",
+    decide_prompt_name: str | None = None,
 ) -> EvalReport:
     """Execute evaluation over sequential cases in isolated per-sequence SQLite stores."""
     if engine not in ("rule_baseline", "always_coexist", "llm"):
@@ -1007,7 +1008,7 @@ def evaluate_multi_provider_suite(
     replay_only: bool = False,
     sleep_seconds: float = 1.5,
     openrouter_max_calls: int | None = 44,
-    decide_prompt_name: str = "decide_v1",
+    decide_prompt_name: str | None = None,
 ) -> MultiProviderEvalSuiteReport:
     """Evaluate always_coexist, rule_baseline, and each configured provider sequentially."""
     resolved_settings = settings or get_settings()
@@ -1320,8 +1321,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--decide-prompt",
-        default="decide_v1",
-        help="Decision prompt version stem under prompts/ (default: decide_v1).",
+        default=None,
+        help="Decision prompt version stem under prompts/ (default from config: decide_v2).",
     )
     parser.add_argument("--no-cache", action="store_true")
     parser.add_argument("--replay-only", action="store_true")

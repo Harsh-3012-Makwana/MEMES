@@ -429,7 +429,13 @@ def create_app(
         for cfg in resolved_settings.get_provider_registry():
             key_present = resolved_settings.get_secret_value(cfg.api_key_env_var) is not None
             model_set = bool(cfg.model.strip())
-            if not cfg.enabled or not key_present or not model_set:
+            if (
+                cfg.retired
+                or not cfg.enabled
+                or not cfg.in_failover_chain
+                or not key_present
+                or not model_set
+            ):
                 p_status = "disabled"
             elif active_gateway.is_in_cooldown(cfg.name):
                 p_status = "cooldown"
@@ -440,6 +446,7 @@ def create_app(
                     "name": cfg.name,
                     "priority": cfg.priority,
                     "enabled": cfg.enabled,
+                    "in_failover_chain": cfg.in_failover_chain,
                     "configured": key_present and model_set,
                     "model": cfg.model or "unset",
                     "status": p_status,

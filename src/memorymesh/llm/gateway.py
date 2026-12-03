@@ -80,8 +80,8 @@ class LLMGateway:
         run_id: str | None = None,
         runs_dir: Path | str | None = None,
         clock: Callable[[], float] | None = None,
-        extract_prompt_name: str = "extract_v1",
-        decide_prompt_name: str = "decide_v1",
+        extract_prompt_name: str | None = None,
+        decide_prompt_name: str | None = None,
         preferred_provider: str | None = None,
         allow_failover: bool = True,
         skip_decide_when_no_candidates: bool = True,
@@ -95,8 +95,10 @@ class LLMGateway:
         )
         self.runs_dir = resolved_runs
         self._clock = clock or time.monotonic
-        self.extract_prompt_name = extract_prompt_name
-        self.decide_prompt_name = decide_prompt_name
+        self.extract_prompt_name = (
+            extract_prompt_name or self.settings.MEMORYMESH_EXTRACT_PROMPT_NAME
+        )
+        self.decide_prompt_name = decide_prompt_name or self.settings.MEMORYMESH_DECIDE_PROMPT_NAME
         self.preferred_provider = preferred_provider
         self.allow_failover = allow_failover
         self.skip_decide_when_no_candidates = skip_decide_when_no_candidates
@@ -228,10 +230,18 @@ class LLMGateway:
             api_key = self.settings.get_secret_value(cfg.api_key_env_var)
             if api_key is None:
                 continue
+            if self.preferred_provider is None and not cfg.in_failover_chain:
+                continue
             if (
                 self.preferred_provider is not None
                 and not self.allow_failover
                 and cfg.name != self.preferred_provider
+            ):
+                continue
+            if (
+                self.preferred_provider is not None
+                and cfg.name != self.preferred_provider
+                and not cfg.in_failover_chain
             ):
                 continue
             eligible.append((cfg, api_key))

@@ -396,7 +396,7 @@ def test_demo_6_step_live_record_replay_and_always_live_ingest(tmp_path: Path) -
             assert steps[5]["memory"] is None
             assert steps[6]["decision_event"]["decision"] == "COEXIST"
             assert steps[6]["memory"]["status"] == "superseded"
-            assert steps[6]["memory"]["valid_to"] == "2026-06-01T00:00:00Z"
+            assert steps[6]["memory"]["valid_to"] == "2025-01-15T00:00:00Z"
 
             graph = client.get("/graph", params={"namespace": "demo_v1"}).json()
             assert len(graph["impacted_memory_ids"]) == 1
@@ -417,6 +417,7 @@ def test_demo_6_step_live_record_replay_and_always_live_ingest(tmp_path: Path) -
             ).json()
             assert any(m["object_value"] == "Python 3.10" for m in tl_2025["active_at_as_of"])
             assert not any(m["object_value"] == "Python 3.12" for m in tl_2025["active_at_as_of"])
+            assert not any(m["object_value"] == "Python 3.9" for m in tl_2025["active_at_as_of"])
 
             tl_2024 = client.get(
                 "/timeline",
@@ -615,7 +616,7 @@ def test_standard_error_envelopes_body_limit_and_no_stack_trace(tmp_path: Path) 
     """Validation, bad dates, oversized payloads, and 500s return clean StandardErrorResponse."""
     settings = _make_settings(tmp_path, max_bytes=1024, with_providers=False)
     with MemoryStore(tmp_path / "errs.db") as store:
-        app = create_app(settings=settings, store=store)
+        app = create_app(settings=settings, store=store, frontend_dir=tmp_path / "no_ui")
 
         @app.get("/_test_boom")
         def _boom() -> dict[str, str]:
@@ -662,3 +663,36 @@ def test_compare_naive_rejects_malformed_context(tmp_path: Path, bad_ctx: str) -
             res = client.get("/compare/naive", params={"query": "python", "context": bad_ctx})
             assert res.status_code == 400
             assert res.json()["error"]["code"] == "bad_request"
+
+
+def test_static_frontend_assets_and_plain_text_ui_contracts(tmp_path: Path) -> None:
+    """Static UI & vendored D3/Dagre assets serve 200 OK with strict textContent rendering."""
+    settings = _make_settings(tmp_path, enable_demo=True, with_providers=False)
+    frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
+    with MemoryStore(tmp_path / "ui.db") as store:
+        app = create_app(settings=settings, store=store, frontend_dir=frontend_dir)
+        with TestClient(app) as client:
+            for route in (
+                "/",
+                "/styles.css",
+                "/app.js",
+                "/vendor/d3.min.js",
+                "/vendor/dagre.min.js",
+            ):
+                resp = client.get(route)
+                assert resp.status_code == 200, f"Expected 200 OK for {route}"
+
+            index_html = client.get("/").text
+            assert "./vendor/d3.min.js" in index_html
+            assert "./vendor/dagre.min.js" in index_html
+            assert "tt-slider" in index_html
+            assert "compare-naive-title" in index_html
+
+            app_js = client.get("/app.js").text
+            assert "innerHTML" not in app_js
+            assert "outerHTML" not in app_js
+            assert "insertAdjacentHTML" not in app_js
+            assert "textContent" in app_js
+            assert "recorded run" in app_js
+            assert "rule_fallback" in app_js
+            assert "prompt=${ev.prompt_version}" in app_js

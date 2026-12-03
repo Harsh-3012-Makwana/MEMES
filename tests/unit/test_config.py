@@ -125,6 +125,8 @@ def test_per_provider_max_tokens_and_reasoning_effort_defaults() -> None:
     assert by_name["cerebras"].max_tokens == 512
     assert by_name["cerebras"].reasoning_effort is None
     assert by_name["github_models"].max_tokens == 768
+    assert settings.MEMORYMESH_EXTRACT_PROMPT_NAME == "extract_v1"
+    assert settings.MEMORYMESH_DECIDE_PROMPT_NAME == "decide_v2"
 
 
 def test_verify_report_caps_at_40_and_github_stub_diagnosis(monkeypatch: object) -> None:
@@ -207,3 +209,42 @@ def test_github_models_retired_and_excluded_from_failover() -> None:
     gateway = LLMGateway(settings=settings)
     candidates = gateway._get_candidate_providers()
     assert [cfg.name for cfg, _ in candidates] == ["groq"]
+
+
+def test_nvidia_nim_excluded_from_default_failover_unless_opted_in() -> None:
+    """nvidia_nim skips default failover unless opted in or preferred explicitly."""
+    from memorymesh.llm.gateway import LLMGateway
+
+    base_kwargs = {
+        "_env_file": None,
+        "GROQ_API_KEY": "gsk-fake",
+        "GROQ_MODEL": "openai/gpt-oss-120b",
+        "GROQ_ENABLED": True,
+        "GROQ_PRIORITY": 1,
+        "NVIDIA_API_KEY": "nvapi-fake",
+        "NVIDIA_MODEL": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "NVIDIA_ENABLED": True,
+        "NVIDIA_PRIORITY": 2,
+        "GEMINI_API_KEY": "gem-fake",
+        "GEMINI_MODEL": "gemini-3.5-flash-lite",
+        "GEMINI_ENABLED": True,
+        "GEMINI_PRIORITY": 3,
+    }
+    default_gw = LLMGateway(settings=Settings(**base_kwargs))  # type: ignore[arg-type]
+    assert [cfg.name for cfg, _ in default_gw._get_candidate_providers()] == ["groq", "gemini"]
+
+    explicit_gw = LLMGateway(
+        settings=Settings(**base_kwargs),  # type: ignore[arg-type]
+        preferred_provider="nvidia_nim",
+        allow_failover=False,
+    )
+    assert [cfg.name for cfg, _ in explicit_gw._get_candidate_providers()] == ["nvidia_nim"]
+
+    opt_in_gw = LLMGateway(
+        settings=Settings(**base_kwargs, NVIDIA_ALLOW_IN_FAILOVER=True)  # type: ignore[arg-type]
+    )
+    assert [cfg.name for cfg, _ in opt_in_gw._get_candidate_providers()] == [
+        "groq",
+        "nvidia_nim",
+        "gemini",
+    ]

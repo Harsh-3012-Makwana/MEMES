@@ -43,7 +43,7 @@ def build_demo_script(namespace: str) -> list[DemoStepSpec]:
             title="Initial production runtime truth",
             ingested_at="2025-01-15T10:00:00Z",
             request=IngestRequest(
-                text="In January 2025, api_service uses Python 3.10 in production.",
+                text="In January 2025, api_service's python_version is Python 3.10 in production.",
                 namespace=namespace,
                 valid_from="2025-01-15T00:00:00Z",
                 context_tags={"env": "prod"},
@@ -76,8 +76,8 @@ def build_demo_script(namespace: str) -> list[DemoStepSpec]:
             ingested_at="2026-06-01T10:00:00Z",
             request=IngestRequest(
                 text=(
-                    "As of June 2026, api_service migrated from Python 3.10 to "
-                    "Python 3.12 in production."
+                    "As of June 2026, api_service's python_version is Python 3.12, "
+                    "upgraded from Python 3.10 in production."
                 ),
                 namespace=namespace,
                 valid_from="2026-06-01T00:00:00Z",
@@ -94,7 +94,7 @@ def build_demo_script(namespace: str) -> list[DemoStepSpec]:
             title="Environment isolation (sandbox COEXIST)",
             ingested_at="2026-07-01T10:00:00Z",
             request=IngestRequest(
-                text="In the sandbox environment, api_service runs Python 3.13.",
+                text="In the sandbox environment, api_service's python_version is Python 3.13.",
                 namespace=namespace,
                 valid_from="2026-07-01T00:00:00Z",
                 context_tags={"env": "sandbox"},
@@ -110,7 +110,10 @@ def build_demo_script(namespace: str) -> list[DemoStepSpec]:
             title="Low-trust rumor defense (REJECT)",
             ingested_at="2026-08-01T10:00:00Z",
             request=IngestRequest(
-                text="Anonymous rumor claims api_service uses Python 2.7 in production.",
+                text=(
+                    "Anonymous rumor claims api_service's python_version is "
+                    "Python 2.7 in production."
+                ),
                 namespace=namespace,
                 valid_from="2026-08-01T00:00:00Z",
                 context_tags={"env": "prod"},
@@ -126,7 +129,7 @@ def build_demo_script(namespace: str) -> list[DemoStepSpec]:
             title="Out-of-order 2024 historical backfill",
             ingested_at="2026-09-01T10:00:00Z",
             request=IngestRequest(
-                text="In February 2024, api_service used Python 3.9 in production.",
+                text="In February 2024, api_service's python_version was Python 3.9 in production.",
                 namespace=namespace,
                 valid_from="2024-02-01T00:00:00Z",
                 context_tags={"env": "prod"},
@@ -337,7 +340,7 @@ def _all_steps_passed_live_llm(results: list[DemoSeedStepResult]) -> bool:
     )
     impacted_ids = {m.id for m in by_step[3].impacted_dependents}
     step6_historical_ok = (
-        step6_mem.status == "superseded" and step6_mem.valid_to == "2026-06-01T00:00:00Z"
+        step6_mem.status == "superseded" and step6_mem.valid_to == step1_mem.valid_from
     )
     return has_dep_edge and step2_mem.id in impacted_ids and step6_historical_ok
 

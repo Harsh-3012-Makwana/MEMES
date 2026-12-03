@@ -89,6 +89,7 @@ class ProviderConfig(BaseModel):
     enabled: bool = False
     max_tokens: int = Field(default=512, ge=64, le=16384)
     reasoning_effort: ReasoningEffort | None = None
+    in_failover_chain: bool = True
     retired: bool = False
     docs_url: str = ""
     rate_limit_note: str = ""
@@ -119,6 +120,8 @@ class Settings(BaseSettings):
     MEMORYMESH_MAX_SCHEMA_RETRIES: int = Field(default=1, ge=0, le=3)
     MEMORYMESH_LLM_TEMPERATURE: float = Field(default=0.0, ge=0.0, le=2.0)
     MEMORYMESH_LLM_MAX_TOKENS: int = Field(default=512, ge=64, le=8192)
+    MEMORYMESH_EXTRACT_PROMPT_NAME: str = "extract_v1"
+    MEMORYMESH_DECIDE_PROMPT_NAME: str = "decide_v2"
     MEMORYMESH_RUNS_DIR: str = "runs"
     MEMORYMESH_DAILY_LLM_CALL_CAP: int = Field(default=500, ge=1, le=100000)
 
@@ -177,6 +180,10 @@ class Settings(BaseSettings):
     NVIDIA_REASONING_EFFORT: OptionalReasoningEffort = Field(
         default=None,
         validation_alias=AliasChoices("NVIDIA_REASONING_EFFORT", "NVIDIA_NIM_REASONING_EFFORT"),
+    )
+    NVIDIA_ALLOW_IN_FAILOVER: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("NVIDIA_ALLOW_IN_FAILOVER", "NVIDIA_NIM_ALLOW_IN_FAILOVER"),
     )
 
     # Provider 5: OpenRouter (:free)
@@ -269,6 +276,7 @@ class Settings(BaseSettings):
         configured_effort: ReasoningEffort | None,
         docs_url: str,
         rate_limit_note: str,
+        in_failover_chain: bool = True,
         retired: bool = False,
     ) -> ProviderConfig:
         max_tokens, effort = _resolve_provider_limits(
@@ -288,6 +296,7 @@ class Settings(BaseSettings):
             enabled=False if retired else enabled,
             max_tokens=max_tokens,
             reasoning_effort=effort,
+            in_failover_chain=False if retired else in_failover_chain,
             retired=retired,
             docs_url=docs_url,
             rate_limit_note=rate_limit_note,
@@ -346,7 +355,11 @@ class Settings(BaseSettings):
                 configured_max_tokens=self.NVIDIA_MAX_TOKENS,
                 configured_effort=self.NVIDIA_REASONING_EFFORT,
                 docs_url="https://docs.nvidia.com/nim/",
-                rate_limit_note="Free developer sandbox; dynamic per-model RPM.",
+                rate_limit_note=(
+                    "Supported via OpenAI-compatible API; disabled in default failover "
+                    "(tested model unusable: 100/101 calls failed)."
+                ),
+                in_failover_chain=self.NVIDIA_ALLOW_IN_FAILOVER,
             ),
             self._build_provider(
                 name="openrouter",
