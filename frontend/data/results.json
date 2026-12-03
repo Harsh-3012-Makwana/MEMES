@@ -1,0 +1,393 @@
+{
+  "generated_from": [
+    "docs/evaluation-report.md",
+    "docs/experiments.md",
+    "docs/requirements-traceability.md"
+  ],
+  "historical_note": "Historical evaluation snapshots from frozen commit bfafdb9 (tag: pre-test-freeze) and Run 1-4 dev experiments. Distinct from live /health and /decisions runtime status.",
+  "frozen_test": {
+    "split": "test",
+    "total_cases": 20,
+    "sha256": "6213fbf27229c9477a5f9f328df96b267d7e6312cdf6ff73a8d83582615d583c",
+    "tag": "pre-test-freeze",
+    "commit": "bfafdb9",
+    "prompts": "extract_v1+decide_v2",
+    "single_shot_note": "Executed once per baseline/provider with allow_failover=False and zero post-freeze prompt/rule/policy edits.",
+    "class_distribution": {
+      "REPLACE": 4,
+      "MODIFY": 4,
+      "COEXIST": 9,
+      "COEXIST_non_novel": 4,
+      "COEXIST_novel": 5,
+      "REJECT": 3
+    },
+    "rows": [
+      {
+        "engine": "always_coexist (trivial)",
+        "overall": "10/20 (0.5000)",
+        "macro_f1": 0.3176,
+        "replace": "0/4",
+        "modify": "0/4",
+        "coexist": "9/9 (4/4, 5/5)",
+        "reject": "2/3",
+        "ooo_ok": "19/20 (0/1)",
+        "imp_ok": "19/20 (0/1)",
+        "recall_at_5": "13/13 (1.0000)",
+        "temporal": "1/3 (0.3333)",
+        "latency_ms": "1.3 / 2.5",
+        "execution": "0 live / 2 policy_guard / 18 always_coexist",
+        "errors": "0/0/0/0",
+        "failing_cases": [
+          "test_03 (REPLACE -> COEXIST, imp_ok=False)",
+          "test_04 (MODIFY -> COEXIST)",
+          "test_07 (COEXIST -> COEXIST, ooo_ok=False)",
+          "test_09 (REJECT -> COEXIST)",
+          "test_10 (MODIFY -> COEXIST)",
+          "test_13 (REPLACE -> COEXIST)",
+          "test_16 (REPLACE -> COEXIST)",
+          "test_17 (MODIFY -> COEXIST)",
+          "test_19 (REPLACE -> COEXIST)",
+          "test_20 (MODIFY -> COEXIST)"
+        ],
+        "failing_temporal": ["tq_test_01 (test_03)", "tq_test_03 (test_16)"]
+      },
+      {
+        "engine": "rule_baseline",
+        "overall": "11/20 (0.5500)",
+        "macro_f1": 0.375,
+        "replace": "0/4",
+        "modify": "0/4",
+        "coexist": "9/9 (4/4, 5/5)",
+        "reject": "3/3",
+        "ooo_ok": "19/20 (0/1)",
+        "imp_ok": "19/20 (0/1)",
+        "recall_at_5": "13/13 (1.0000)",
+        "temporal": "1/3 (0.3333)",
+        "latency_ms": "1.4 / 2.0",
+        "execution": "0 live / 2 policy_guard / 18 rule_baseline",
+        "errors": "0/0/0/0",
+        "failing_cases": [
+          "test_03 (REPLACE -> COEXIST, imp_ok=False)",
+          "test_04 (MODIFY -> COEXIST)",
+          "test_07 (COEXIST -> COEXIST, ooo_ok=False)",
+          "test_10 (MODIFY -> COEXIST)",
+          "test_13 (REPLACE -> COEXIST)",
+          "test_16 (REPLACE -> COEXIST)",
+          "test_17 (MODIFY -> COEXIST)",
+          "test_19 (REPLACE -> COEXIST)",
+          "test_20 (MODIFY -> COEXIST)"
+        ],
+        "failing_temporal": ["tq_test_01 (test_03)", "tq_test_03 (test_16)"]
+      },
+      {
+        "engine": "llm:groq (openai/gpt-oss-120b)",
+        "overall": "15/20 (0.7500)",
+        "macro_f1": 0.75,
+        "replace": "2/4",
+        "modify": "2/4",
+        "coexist": "9/9 (4/4, 5/5)",
+        "reject": "3/3",
+        "ooo_ok": "19/20 (0/1)",
+        "imp_ok": "20/20 (1/1)",
+        "recall_at_5": "13/13 (1.0000)",
+        "temporal": "2/3 (0.6667)",
+        "latency_ms": "1517.0 / 2344.0 (n=36)",
+        "execution": "18/20 live llm:groq + 2/20 policy_guard + 0/20 rule_fallback (40 live calls, 13 same-run extract cache hits, 0 fallbacks)",
+        "errors": "0/4/0/0",
+        "failing_cases": [
+          "test_07 (COEXIST -> COEXIST, ooo_ok=False; active status/valid_to=null after MODIFY + predicate drift)",
+          "test_16 (REPLACE -> COEXIST; extracted subject=parcel_contract vs courier_partner)",
+          "test_17 (MODIFY -> COEXIST; extracted subject=NorthStar Express)",
+          "test_19 (REPLACE -> COEXIST; extracted subject=visa_policy vs travel_desk)",
+          "test_20 (MODIFY -> COEXIST; predicted COEXISTS_WITH)"
+        ],
+        "failing_temporal": ["tq_test_03 (test_16)"]
+      },
+      {
+        "engine": "llm:gemini (gemini-3.5-flash-lite)",
+        "overall": "19/20 (0.9500)",
+        "macro_f1": 0.9365,
+        "replace": "3/4",
+        "modify": "4/4",
+        "coexist": "9/9 (4/4, 5/5)",
+        "reject": "3/3",
+        "ooo_ok": "20/20 (1/1)",
+        "imp_ok": "20/20 (1/1)",
+        "recall_at_5": "13/13 (1.0000)",
+        "temporal": "2/3 (0.6667)",
+        "latency_ms": "1221.0 / 2696.0 (n=36)",
+        "execution": "18/20 live llm:gemini + 2/20 policy_guard + 0/20 rule_fallback (36 live calls, 13 same-run extract cache hits, 0 fallbacks)",
+        "errors": "0/0/0/0",
+        "failing_cases": [
+          "test_16 (REPLACE -> COEXIST; extracted overnight_parcel_contract + extra department=logistics context)"
+        ],
+        "failing_temporal": ["tq_test_03 (test_16)"]
+      }
+    ]
+  },
+  "dev_vs_test_note": "prompts/decide_v2.md was crafted and tuned while inspecting eval/dev.jsonl (40 cases) failure modes (dev_03, MODIFY recall, and out-of-order dev_08/dev_36). Therefore dev numbers measure dev progress only; only the frozen eval/test.jsonl (20 cases) run is the honest unbiased benchmark number.",
+  "dev_comparison": [
+    {
+      "run": "Run 3/4",
+      "engine": "always_coexist (trivial)",
+      "prompts": "none",
+      "cases": "40/40",
+      "accuracy": "0.5000",
+      "macro_f1": "0.2917",
+      "temporal": "0.4000",
+      "latency_ms": "0.7 / 1.1",
+      "execution": "0 LLM (trivial baseline)"
+    },
+    {
+      "run": "Run 4",
+      "engine": "rule_baseline",
+      "prompts": "none",
+      "cases": "40/40",
+      "accuracy": "0.5750",
+      "macro_f1": "0.4544",
+      "temporal": "0.4000",
+      "latency_ms": "1.0 / 1.2",
+      "execution": "Deterministic baseline (0 LLM)"
+    },
+    {
+      "run": "Run 3",
+      "engine": "llm:groq (openai/gpt-oss-120b)",
+      "prompts": "extract_v1+decide_v1 (post-Step-4 replay)",
+      "cases": "40/40",
+      "accuracy": "0.8000",
+      "macro_f1": "0.6564",
+      "temporal": "0.6000",
+      "latency_ms": "1084.0 / 1548.0",
+      "execution": "ooo_ok 40/40 (2/2), imp_ok 39/40 (1/2)"
+    },
+    {
+      "run": "Run 3",
+      "engine": "llm:groq (openai/gpt-oss-120b)",
+      "prompts": "extract_v1+decide_v2",
+      "cases": "40/40",
+      "accuracy": "0.9500",
+      "macro_f1": "0.9333",
+      "temporal": "0.7000",
+      "latency_ms": "1172.0 / 1839.0",
+      "execution": "37/40 live llm:groq + 3/40 policy_guard (0 fallbacks, 9 inline 429 recovered)"
+    },
+    {
+      "run": "Run 4",
+      "engine": "llm:gemini (gemini-3.5-flash-lite) [had fallbacks]",
+      "prompts": "extract_v1+decide_v2",
+      "cases": "40/40",
+      "accuracy": "0.8500",
+      "macro_f1": "0.8154",
+      "temporal": "0.6000",
+      "latency_ms": "1201.0 / 1886.0 (n=46)",
+      "execution": "22/40 live llm:gemini + 3/40 policy_guard + 15/40 rule_fallback (3x HTTP 503; 25/25 on non-fallback)"
+    },
+    {
+      "run": "Run 4",
+      "engine": "llm:nvidia_nim (nvidia/nemotron-3.5-lightning-30b-a3b) [had fallbacks]",
+      "prompts": "extract_v1+decide_v2",
+      "cases": "40/40",
+      "accuracy": "0.5750",
+      "macro_f1": "0.4544",
+      "temporal": "0.4000",
+      "latency_ms": "12465.0 / 12465.0 (n=1)",
+      "execution": "0/40 live decide (37/40 rule_fallback + 3/40 policy_guard; 16 truncations, 5 timeouts, 100/101 stage fallbacks)"
+    },
+    {
+      "run": "Run 4",
+      "engine": "llm:openrouter (google/gemma-4-31b-it:free)",
+      "prompts": "extract_v1+decide_v2",
+      "cases": "0/40 (rejected)",
+      "accuracy": "n/a",
+      "macro_f1": "n/a",
+      "temporal": "n/a",
+      "latency_ms": "n/a",
+      "execution": "Rejected immediately on HTTP 429 (0/40 cases completed)"
+    }
+  ],
+  "provider_availability": [
+    {
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "status": "Available / Primary",
+      "smoke": "PASS (596ms)",
+      "notes": "Completed 40/40 live dev (0.9500) and 20/20 test (18/20 live + 2/20 policy_guard, 0 fallbacks; 4 inline 429 waits recovered on test)."
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "status": "Available / Primary Eval Best",
+      "smoke": "PASS (663ms)",
+      "notes": "Scored 19/20 (0.9500, 0 errors, 0 fallbacks) on frozen test. On Run 4 dev had 15/40 fallbacks after 3x HTTP 503 (25/25 on non-fallback cases)."
+    },
+    {
+      "provider": "nvidia_nim",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "status": "Supported API, Excluded from Default Failover",
+      "smoke": "PASS (2494ms)",
+      "notes": "100/101 stage calls failed on Run 4 dev (16 finish_reason=length truncations, 5 HTTP 15s timeouts; 0/40 live decide stages)."
+    },
+    {
+      "provider": "openrouter",
+      "model": "google/gemma-4-31b-it:free",
+      "status": "Rate-Limited on Free Tier",
+      "smoke": "PASS (4871ms)",
+      "notes": "Daily free quota exhausted (HTTP 429 on dev Run 4 call #1 and on frozen test preconditions)."
+    },
+    {
+      "provider": "mistral",
+      "model": "mistral-small-2603",
+      "status": "Unavailable on Free Tier (HTTP 402)",
+      "smoke": "FAIL (error=402)",
+      "notes": "Disabled in config; Run 2 dev returned HTTP 402 Payment Required on 3 calls (0 live completions)."
+    },
+    {
+      "provider": "huggingface",
+      "model": "meta-llama/Llama-3.3-70B-Instruct",
+      "status": "Unavailable on Free Tier (HTTP 402)",
+      "smoke": "FAIL (error=402)",
+      "notes": "Marked unavailable on free tier in Run 4 dev & frozen test preconditions."
+    },
+    {
+      "provider": "github_models",
+      "model": "n/a",
+      "status": "Retired",
+      "smoke": "Disabled",
+      "notes": "Retired July 30, 2026; catalog endpoint returns a static OK stub. Disabled and excluded from active failover."
+    },
+    {
+      "provider": "cerebras",
+      "model": "unset",
+      "status": "Disabled (Key Absent)",
+      "smoke": "Disabled",
+      "notes": "API key absent in smoke snapshot (docs/experiments.md)."
+    }
+  ],
+  "requirements_checklist": [
+    {
+      "group": "Must Maintain",
+      "requirement": "1. Temporal validity",
+      "description": "When a memory was true, and whether it is still true.",
+      "status": "Partial",
+      "files": "schema.sql, normalize.py, policy.py, store.py, schemas.py",
+      "tests": "11 unit & integration tests (incl. test_half_open_validity_interval_boundaries, test_pipeline_out_of_order_backfill_closes_at_earliest_later_lineage_version)",
+      "ui": "Graph View date ranges/status chips, Node Inspector Valid From/To/Date Prec., Time-Travel Dock (#tt-slider)",
+      "missing_or_limitations": "MISSING: (1) ExtractedClaim.valid_to_text is hardcoded None in RuleExtractor and never consumed in resolve_decision(), so upfront end dates stay open; (2) status='retracted' has no API/pipeline transition path; (3) ambiguous dates fall back to inferred_ingest."
+    },
+    {
+      "group": "Must Maintain",
+      "requirement": "2. Source provenance",
+      "description": "Where each memory came from.",
+      "status": "Implemented",
+      "files": "schema.sql, store.py (ensure_source, get_sources_by_ids, list_decisions), pipeline.py, api/app.py",
+      "tests": "6 tests (incl. test_atomic_replace_dependency_impact_and_timeline, test_no_providers_reports_honest_rule_fallback)",
+      "ui": "Ingest form source inputs, Node Inspector Source/Extraction rows, Decision Cards provenance chips, Compare src chips",
+      "missing_or_limitations": "sources.metadata_json is stored/serialized by API but not rendered in UI; source identity is caller-supplied without cryptographic verification."
+    },
+    {
+      "group": "Must Maintain",
+      "requirement": "3. Confidence",
+      "description": "How reliable or certain the information is.",
+      "status": "Implemented",
+      "files": "schema.sql, normalize.py (compute_confidence), policy.py (trust floor & +0.25 trust-override check), store.py",
+      "tests": "4 tests (incl. test_compare_timestamps_and_confidence_clamping, test_policy_blocks_lower_trust_superseding_high_trust_memory)",
+      "ui": "Graph node footer conf, Node Inspector Confidence & Source trust, Ingest trust slider (#ingest-trust)",
+      "missing_or_limitations": "corroborations (SUPPORTS) and contradictions (CONTRADICTS) adjustment terms remain 0 in standard flows (REJECT exits before edges; CONTRADICTS is not emitted deterministically/promptedly); no post-ingest time decay."
+    },
+    {
+      "group": "Must Maintain",
+      "requirement": "4. Contradictions",
+      "description": "Which memories disagree and why.",
+      "status": "Partial",
+      "files": "schema.sql, schemas.py, rules.py, policy.py, store.py (query_memories), decide_v2.md, app.js",
+      "tests": "8 conflict-classification tests; ZERO tests verify CONTRADICTS edges or contradiction_warnings",
+      "ui": "Decision Cards reason/decision badges; Compare MemoryMesh cards render contradiction_warnings inside .failover-box (app.js)",
+      "missing_or_limitations": "MISSING: (1) CONTRADICTS exists in schema/RelationType/prompt JSON enum, but neither RuleDecider, policy.py, nor decide_v1/v2 prompts ever emit it (REJECT exits with edges=[]); (2) contradiction_warnings is populated only in store.query_memories() for CONTRADICTS edges and never triggers in normal flows; (3) REJECTed claims have no graph node/edge."
+    },
+    {
+      "group": "Must Maintain",
+      "requirement": "5. Context",
+      "description": "The situation in which a memory is valid.",
+      "status": "Implemented",
+      "files": "normalize.py (normalize_context_tags, context_relation), rules.py, policy.py, store.py, retrieval.py",
+      "tests": "5 tests (incl. test_context_filtering_fts_punctuation_and_naive_isolation, test_compare_naive_rejects_malformed_context)",
+      "ui": "Graph node [k=v]/[global] footer, Node Inspector Context, Ingest Context input, Compare #compare-context & presets",
+      "missing_or_limitations": "query_memories() filters only disjoint contexts so global {} memories co-return (+1.0 context_bonus favors exact matches); Graph View has no interactive context filter; rule extraction uses fixed regex patterns."
+    },
+    {
+      "group": "Must Maintain",
+      "requirement": "6. Dependency relationships",
+      "description": "How memories are connected to one another.",
+      "status": "Implemented",
+      "files": "schema.sql (memory_edges), pipeline.py, policy.py (_resolve_deterministic_dependency_ids), store.py (_get_impacted_dependents WITH RECURSIVE lineage, get_all_impacted_dependent_ids)",
+      "tests": "6 tests (incl. test_pipeline_deterministic_dependency_edges_and_lineage_impact_on_sqlite, test_transaction_rolls_back_on_fk_violation)",
+      "ui": "Graph edges & IMPACTED node pills, Incoming dependent(s) flagged badge, Node Inspector Impacted badge & Connected Edges buttons",
+      "missing_or_limitations": "Deterministic DEPENDS_ON runs only on COEXIST with depends_on_subjects matching active non-disjoint candidates; impact follows lineage + 1 DEPENDS_ON hop (not multi-hop DEPENDS_ON); flagged dependents have no UI re-verify action."
+    },
+    {
+      "group": "Expected Output",
+      "requirement": "1. Memory graph",
+      "description": "A memory graph showing memories and their relationships.",
+      "status": "Implemented",
+      "files": "schema.sql, store.py (get_graph, get_edges_for_memory), api/app.py (GET /graph), frontend/index.html, frontend/app.js",
+      "tests": "4 tests (incl. test_static_frontend_assets_and_plain_text_ui_contracts, test_atomic_replace_dependency_impact_and_timeline)",
+      "ui": "#/graph interactive SVG canvas (#graph-svg), left-to-right chronological columns, zoom/pan/drag, timeline order & relation edges, Show History, Node Inspector",
+      "missing_or_limitations": "Same-context SUPERSEDES/MODIFIES edges collapse into consecutive TIMELINE_ORDER canvas arrows (raw edges shown in Node Inspector); dagre.min.js is loaded but chronological column layout is active; REJECT leaves no node."
+    },
+    {
+      "group": "Expected Output",
+      "requirement": "2. Contradiction engine",
+      "description": "A contradiction detection and resolution system.",
+      "status": "Partial",
+      "files": "rules.py, llm/gateway.py, policy.py, pipeline.py, store.py, prompts/decide_v2.md",
+      "tests": "10 tests covering failover, 429/timeout/truncation/JSON retries, injection & ID guards, and policy overrides; zero tests for CONTRADICTS/warnings",
+      "ui": "#/ingest live processing, #/graph canvas/incoming banner, #/decisions full audit cards, #/compare contradiction_warnings slot",
+      "missing_or_limitations": "MISSING: (1) 4-way classification & guards work, but CONTRADICTS edge emission and contradiction_warnings are inactive in normal deterministic/prompted flows; (2) rejected contradictions write only to decision_events; (3) candidate recall is lexical FTS5/subject_key without vector embeddings."
+    },
+    {
+      "group": "Expected Output",
+      "requirement": "3. Temporal reasoning system",
+      "description": "Chronological replacement, out-of-order historical backfill, and as_of/historical queries.",
+      "status": "Implemented",
+      "files": "normalize.py, policy.py (_find_out_of_order_conflicts), retrieval.py (infer_temporal_intent, get_timeline), store.py (_matches_temporal_mode)",
+      "tests": "8 tests (incl. test_end_to_end_replace_and_historical_question, test_pipeline_out_of_order_closed_historical_even_when_llm_says_coexist)",
+      "ui": "#/graph bottom Time-Travel Dock (#tt-slider, #tt-checkpoints, LIVE), #/compare mode/as_of controls & before 2026 preset",
+      "missing_or_limitations": "Upfront valid_to_text is unused; infer_temporal_intent relies on regex cues (defaults unmatched questions to current); Show History toggle hides superseded history when unchecked."
+    },
+    {
+      "group": "Expected Output",
+      "requirement": "4. Provenance tracker",
+      "description": "Showing the source of information and full engine/model/prompt audit trail.",
+      "status": "Implemented",
+      "files": "schema.sql, store.py, pipeline.py, api/app.py (GET /graph, GET /decisions), frontend/app.js",
+      "tests": "5 tests (incl. test_rate_limiting_and_daily_llm_cap_persistence, test_pipeline_outage_degrades_to_rule_fallback_on_real_sqlite)",
+      "ui": "Node Inspector provenance grid, #/decisions Decision Cards, Last Result card on #/ingest, Compare src chips",
+      "missing_or_limitations": "sources.metadata_json not displayed in UI; Naive cards omit source chips; self-asserted source metadata is not cryptographically attested."
+    },
+    {
+      "group": "Expected Output",
+      "requirement": "5. Context-aware retrieval",
+      "description": "Filtering and ranking memories by context scope alongside temporal mode.",
+      "status": "Implemented",
+      "files": "normalize.py, store.py (query_memories), retrieval.py (query, ask, compare_naive), api/app.py (POST /query, GET /compare/naive)",
+      "tests": "6 tests (incl. test_end_to_end_coexist_disjoint_contexts_not_novel, test_context_normalization_and_relations)",
+      "ui": "#/compare tab context input, preset buttons, ctx={...} chips, and #compare-summary contrast",
+      "missing_or_limitations": "Global {} memories remain eligible in context-scoped queries; SQLite FTS5 lexical OR matching misses zero-token-overlap synonyms; UI queries run via /compare/naive and /timeline rather than a standalone /query form."
+    },
+    {
+      "group": "Expected Output",
+      "requirement": "6. Conflicting-info demo",
+      "description": "A working 6-step demonstration using intentionally conflicting information.",
+      "status": "Implemented",
+      "files": "demo.py (build_demo_script, seed_demo_scenario, _replay_recorded_demo, validate_demo_namespace), store.py (reset_namespace), api/app.py, frontend/app.js",
+      "tests": "5 tests (incl. test_demo_6_step_live_record_replay_and_always_live_ingest, test_xss_payload_in_claim_renders_only_as_plain_text)",
+      "ui": "#/ingest 6-step Demo + Ingest form + Last Result card, #/graph canvas + Time-Travel slider, #/compare auto-contrast, #/decisions audit log",
+      "missing_or_limitations": "Seed/Replay All uses cached runs/demo_recorded.json when present (labeled recorded run); Run Live Fresh, Steps 1-6, and free-text ingest always call live LLMGateway -> rule_fallback; /demo/* requires MEMORYMESH_ENABLE_DEMO_ENDPOINTS=true and demo* namespaces."
+    }
+  ],
+  "strict_contradictions_audit": [
+    "CONTRADICTS edge creation: Declared in schema.sql:82, RelationType (schemas.py:15), decide_v1/v2 schemas, policy.py:562, store.py:662, and frontend/app.js:147,593; NEVER created by RuleDecider or deterministic policy.py (REJECT returns edges=[] at policy.py:364-384) and never instructed in decide_v1/v2 prompts. Reachable only if an LLM unpromptedly outputs decision='COEXIST' with relation_type='CONTRADICTS'. Zero tests exercise it.",
+    "contradiction_warnings population: Populated exclusively in MemoryStore.query_memories() (src/memorymesh/db/store.py:660-663, 682) onto QueryResultItem.contradiction_warnings.",
+    "UI display of contradiction_warnings: Rendered exclusively on MemoryMesh cards inside #compare-mm-list .compare-card (.failover-box divs in frontend/app.js runCompare()); not shown on Graph cards or Node Inspector."
+  ]
+}

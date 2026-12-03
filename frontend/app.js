@@ -1,6 +1,8 @@
 "use strict";
 
 (function () {
+  const VALID_ROUTES = ["/graph", "/ingest", "/decisions", "/memories", "/compare", "/results"];
+
   const DEMO_STEPS = [
     {
       step: 1,
@@ -82,12 +84,15 @@
 
   const state = {
     namespace: "demo",
+    activeRoute: "/graph",
     activeTab: "graph",
+    inspectorOpen: false,
     graph: { nodes: [], edges: [], sources: {}, impacted_memory_ids: [] },
     decisions: [],
     decisionMetaByEventId: new Map(),
     failoverByEventId: new Map(),
     recordedEventIds: new Set(),
+    lastIngestResp: null,
     timeline: { as_of: null, active_at_as_of: [], checkpoints: [] },
     asOfSelected: null,
     selectedNodeId: null,
@@ -102,6 +107,12 @@
     incomingTimer: null,
     noticeTimer: null,
     activeComparePreset: "current-prod",
+    compareLoadedOnce: false,
+    compareDirty: true,
+    decisionFilters: { type: "all", engine: "all" },
+    memoryFilters: { search: "", status: "all" },
+    resultsData: null,
+    resultsLoaded: false,
   };
 
   function el(id) {
@@ -194,10 +205,12 @@
   function setBusy(isBusy) {
     state.busy = isBusy;
     const spinner = el("ingest-spinner");
-    spinner.classList.toggle("hidden", !isBusy);
-    document.querySelectorAll(".step-btn, #btn-ingest-submit, #btn-demo-seed, #btn-demo-live, #btn-demo-reset").forEach((b) => {
-      b.disabled = isBusy;
-    });
+    if (spinner) spinner.classList.toggle("hidden", !isBusy);
+    document
+      .querySelectorAll(".step-btn, #btn-ingest-submit, #btn-demo-seed, #btn-demo-live, #btn-demo-reset")
+      .forEach((b) => {
+        b.disabled = isBusy;
+      });
   }
 
   async function apiFetch(path, options) {
@@ -289,7 +302,128 @@
     return lines;
   }
 
+  /* ── Hash Router (#/graph, #/ingest, #/decisions, #/memories, #/compare, #/results) ── */
+  function parseRouteFromHash() {
+    const raw = (window.location.hash || "").trim();
+    if (!raw || raw === "#" || raw === "#/") return "/graph";
+    const normalized = raw.startsWith("#") ? raw.slice(1) : raw;
+    const withSlash = normalized.startsWith("/") ? normalized : `/${normalized}`;
+    return VALID_ROUTES.includes(withSlash) ? withSlash : "/graph";
+  }
+
+  function activateRoute(route) {
+    const targetRoute = VALID_ROUTES.includes(route) ? route : "/graph";
+    state.activeRoute = targetRoute;
+    state.activeTab = targetRoute.slice(1);
+
+    document.querySelectorAll(".route-view").forEach((sec) => {
+      sec.classList.toggle("hidden", sec.getAttribute("data-route") !== targetRoute);
+    });
+
+    document.querySelectorAll(".nav-btn[data-route]").forEach((btn) => {
+      const active = btn.getAttribute("data-route") === targetRoute;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+      if (active) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
+
+    if (targetRoute === "/graph") {
+      el("graph-inspector-drawer").classList.toggle("hidden", !state.inspectorOpen);
+      scheduleFitGraphView();
+    } else if (targetRoute === "/compare") {
+      if (!state.compareLoadedOnce || state.compareDirty) {
+        runCompare();
+      }
+    } else if (targetRoute === "/results") {
+      ensureResultsLoaded();
+    }
+  }
+
+  function navigateTo(route, { replace = false } = {}) {
+    const targetRoute = VALID_ROUTES.includes(route) ? route : "/graph";
+    const nextHash = `#${targetRoute}`;
+    if (window.location.hash !== nextHash) {
+      if (replace && window.history && typeof window.history.replaceState === "function") {
+        window.history.replaceState(null, "", nextHash);
+        activateRoute(targetRoute);
+      } else {
+        window.location.hash = nextHash;
+      }
+    } else {
+      activateRoute(targetRoute);
+    }
+  }
+
+  /* ── Shared Last Ingest Result & Floating Graph Card ── */
+  function renderLastIngestResult() {
+    const emptyEl = el("last-result-empty");
+    const bodyEl = el("last-result-body");
+    const viewBtn = el("btn-last-view-graph");
+    if (!emptyEl || !bodyEl || !viewBtn) return;
+
+    const entry = state.lastIngestResp;
+    if (!entry || !entry.resp || !entry.resp.decision_event) {
+      emptyEl.classList.remove("hidden");
+      bodyEl.classList.add("hidden");
+      viewBtn.classList.add("hidden");
+      return;
+    }
+
+    const resp = entry.resp;
+    const isRecorded = Boolean(entry.isRecorded);
+    const ev = resp.decision_event;
+
+    emptyEl.classList.add("hidden");
+    bodyEl.classList.remove("hidden");
+
+    const decBadge = el("last-result-decision");
+    decBadge.className = decisionBadgeClass(ev.decision);
+    decBadge.textContent = ev.decision;
+
+    const modeBadge = el("last-result-mode");
+    if (isRecorded) {
+      modeBadge.className = "badge badge-recorded";
+      modeBadge.textContent = "recorded run";
+      modeBadge.classList.remove("hidden");
+    } else if (ev.decision_engine === "rule_fallback") {
+      modeBadge.className = "badge badge-fallback";
+      modeBadge.textContent = "rule_fallback";
+      modeBadge.classList.remove("hidden");
+    } else {
+      modeBadge.classList.add("hidden");
+    }
+
+    el("last-result-claim").textContent = ev.input_text;
+    el("last-result-reason").textContent = ev.reason;
+
+    const meta = el("last-result-meta");
+    clearNode(meta);
+    const isAi = ev.decision_engine === "llm";
+    meta.appendChild(makeEl("span", isAi ? "prov-chip prov-chip-ai" : "prov-chip", `engine=${ev.decision_engine}`));
+    meta.appendChild(makeEl("span", isAi ? "prov-chip prov-chip-ai" : "prov-chip", `provider=${ev.provider}`));
+    meta.appendChild(makeEl("span", "prov-chip", `model=${ev.model_version}`));
+    meta.appendChild(makeEl("span", "prov-chip", `prompt=${ev.prompt_version}`));
+    meta.appendChild(makeEl("span", "prov-chip", `status=${ev.validation_status}`));
+
+    const failoverWrap = el("last-result-failover");
+    clearNode(failoverWrap);
+    for (const notice of resp.failover_notices || []) {
+      failoverWrap.appendChild(makeEl("div", "failover-box", notice));
+    }
+
+    const targetId =
+      (resp.memory && resp.memory.id) ||
+      (resp.affected_memories && resp.affected_memories[0] && resp.affected_memories[0].id) ||
+      null;
+    viewBtn.dataset.targetId = targetId || "";
+    viewBtn.classList.toggle("hidden", !targetId);
+  }
+
   function showIncomingAnimation(ingestResp, isRecorded) {
+    state.lastIngestResp = { resp: ingestResp, isRecorded: Boolean(isRecorded) };
+    renderLastIngestResult();
+
     const ev = ingestResp.decision_event;
     const card = el("incoming-stage");
     clearTimeout(state.incomingTimer);
@@ -309,8 +443,7 @@
 
     const metaRow = el("incoming-meta-row");
     clearNode(metaRow);
-    const engineChipClass =
-      ev.decision_engine === "llm" ? "prov-chip prov-chip-ai" : "prov-chip";
+    const engineChipClass = ev.decision_engine === "llm" ? "prov-chip prov-chip-ai" : "prov-chip";
     metaRow.appendChild(makeEl("span", engineChipClass, `engine=${ev.decision_engine}`));
     metaRow.appendChild(makeEl("span", engineChipClass, `provider=${ev.provider}`));
     metaRow.appendChild(makeEl("span", "prov-chip", `model=${ev.model_version}`));
@@ -330,6 +463,7 @@
     }, 5200);
   }
 
+  /* ── Shared API Fetching ── */
   async function refreshHealth() {
     try {
       const data = await apiFetch("/health");
@@ -361,11 +495,21 @@
     }
   }
 
+  function updateNavCounts() {
+    const decCount = (state.decisions || []).length;
+    const memCount = (state.graph.nodes || []).length;
+    const navDec = el("nav-decisions-count");
+    const navMem = el("nav-memories-count");
+    if (navDec) navDec.textContent = String(decCount);
+    if (navMem) navMem.textContent = String(memCount);
+  }
+
   async function refreshAllData({ preserveLayout = true } = {}) {
     const ns = state.namespace;
     if (!preserveLayout) {
       state.manualPositions.clear();
       state.selectedNodeId = null;
+      state.inspectorOpen = false;
     }
     const asOfParam = state.asOfSelected ? `&as_of=${encodeURIComponent(state.asOfSelected)}` : "";
     const [graph, decisionsResp, timeline] = await Promise.all([
@@ -384,13 +528,19 @@
       state.selectedNodeId = graph.nodes.length > 0 ? graph.nodes[graph.nodes.length - 1].id : null;
     }
 
+    updateNavCounts();
+    populateDecisionEngineFilter();
     renderGraph();
     renderTimelineDock();
     renderInspector();
     renderDecisions();
-    scheduleFitGraphView();
+    renderMemoriesPage();
+    if (state.activeRoute === "/graph") {
+      scheduleFitGraphView();
+    }
   }
 
+  /* ── Graph Pan/Zoom Grid Sync (throttled per requestAnimationFrame) ── */
   function applyGridTransformNow(transform) {
     const wrap = el("canvas-wrap");
     if (!wrap) return;
@@ -514,10 +664,7 @@
       if (!nodeMap.has(e.from_memory_id) || !nodeMap.has(e.to_memory_id)) continue;
       const sameChain =
         chainComponentOf.get(e.from_memory_id) === chainComponentOf.get(e.to_memory_id);
-      if (
-        sameChain &&
-        (e.relation_type === "SUPERSEDES" || e.relation_type === "MODIFIES")
-      ) {
+      if (sameChain && (e.relation_type === "SUPERSEDES" || e.relation_type === "MODIFIES")) {
         continue;
       }
       displayEdges.push({
@@ -542,7 +689,6 @@
     const startX = 190;
     const startY = 120;
 
-    // Assign X column strictly left-to-right by distinct chronological valid_from
     const distinctTimes = [];
     for (const n of sortedNodes) {
       const key = n.valid_from || n.ingested_at || n.created_at || n.id;
@@ -552,7 +698,6 @@
     }
     const timeColIndex = new Map(distinctTimes.map((t, idx) => [t, idx]));
 
-    // Assign stable track rows (largest/primary version chain on top track, others cleanly below)
     const { chainComponentOf, components } = chainInfo;
     const orderedComponents = [...components.entries()].sort((a, b) => {
       if (b[1].length !== a[1].length) return b[1].length - a[1].length;
@@ -760,15 +905,13 @@
         })
       );
 
-      // Left semantic status stripe
-      const stripeColor =
-        isImpacted
-          ? "#FF824D"
-          : mem.status === "active"
-          ? "#00D6A3"
-          : mem.status === "modified"
-          ? "#F5B841"
-          : "#6E738A";
+      const stripeColor = isImpacted
+        ? "#FF824D"
+        : mem.status === "active"
+        ? "#00D6A3"
+        : mem.status === "modified"
+        ? "#F5B841"
+        : "#6E738A";
       gNode.appendChild(
         makeSvgEl("rect", {
           x: 0,
@@ -780,7 +923,6 @@
         })
       );
 
-      // Status chip (top right)
       const statusLabel = isImpacted ? "IMPACTED" : mem.status.toUpperCase();
       const statusBgColor = isImpacted
         ? "rgba(255, 130, 77, 0.18)"
@@ -819,7 +961,6 @@
       stTxt.textContent = statusLabel;
       gNode.appendChild(stTxt);
 
-      // Primary headline: object value (16px+, no truncated predicate as headline)
       const rawObj = mem.object_value || mem.normalized_claim || mem.subject_key;
       const headlineLines = wrapLines(rawObj, 17, 1);
       const headlineEl = makeSvgEl("text", {
@@ -831,7 +972,6 @@
       headlineEl.textContent = headlineLines[0] || rawObj;
       gNode.appendChild(headlineEl);
 
-      // Secondary subject + predicate line
       const subLines = wrapLines(`${mem.subject_key} · ${mem.predicate_key}`, 36, 1);
       const subEl = makeSvgEl("text", {
         x: 16,
@@ -843,7 +983,6 @@
       subEl.textContent = subLines[0] || mem.subject_key;
       gNode.appendChild(subEl);
 
-      // Date range row
       const dateEl = makeSvgEl("text", {
         x: 16,
         y: 74,
@@ -854,7 +993,6 @@
       dateEl.textContent = `${shortDate(mem.valid_from)} -> ${shortDate(mem.valid_to)}`;
       gNode.appendChild(dateEl);
 
-      // Context tag & confidence bottom row
       const ctxEntries = Object.entries(mem.context_tags || {})
         .map(([k, v]) => `${k}=${v}`)
         .join(" ");
@@ -881,8 +1019,10 @@
       gNode.addEventListener("click", (evt) => {
         evt.stopPropagation();
         state.selectedNodeId = mem.id;
+        state.inspectorOpen = true;
         renderGraph();
         renderInspector();
+        renderMemoriesPage();
       });
 
       gNode.addEventListener("keydown", (evt) => {
@@ -890,9 +1030,11 @@
           evt.preventDefault();
           evt.stopPropagation();
           state.selectedNodeId = mem.id;
+          state.inspectorOpen = true;
           state.restoreFocusNodeId = mem.id;
           renderGraph();
           renderInspector();
+          renderMemoriesPage();
         }
       });
 
@@ -921,7 +1063,7 @@
 
     const zoom = d3
       .zoom()
-      .scaleExtent([0.25, 2.5])
+      .scaleExtent([0.12, 2.5])
       .on("zoom", (event) => {
         state.currentTransform = event.transform;
         viewport.setAttribute("transform", event.transform.toString());
@@ -955,10 +1097,10 @@
     const rect = svgEl.getBoundingClientRect();
     const viewW = rect.width > 20 ? rect.width : svgEl.clientWidth || 760;
     const viewH = rect.height > 20 ? rect.height : svgEl.clientHeight || 480;
-    const pad = 44;
+    const pad = viewW < 480 ? 16 : 44;
     const scale = Math.min(
       1.15,
-      Math.max(0.32, Math.min((viewW - pad * 2) / bbox.width, (viewH - pad * 2) / bbox.height))
+      Math.max(0.14, Math.min((viewW - pad * 2) / bbox.width, (viewH - pad * 2) / bbox.height))
     );
     const tx = viewW / 2 - (bbox.x + bbox.width / 2) * scale;
     const ty = viewH / 2 - (bbox.y + bbox.height / 2) * scale;
@@ -973,6 +1115,7 @@
     }
   }
 
+  /* ── Time-Travel Dock ── */
   function renderTimelineDock() {
     const cps = state.timeline.checkpoints || [];
     const slider = el("tt-slider");
@@ -1021,9 +1164,10 @@
     if (el("compare-as-of")) {
       el("compare-as-of").value = tsOrNull ? shortDate(tsOrNull) : "";
     }
+    state.compareDirty = true;
     try {
       await refreshAllData({ preserveLayout: true });
-      if (state.activeTab === "compare") {
+      if (state.activeRoute === "/compare") {
         await runCompare();
       }
     } catch (err) {
@@ -1031,25 +1175,9 @@
     }
   }
 
-  function renderInspector() {
-    const emptyEl = el("inspector-empty");
-    const bodyEl = el("inspector-body");
-    const idLabel = el("inspector-node-id");
-
-    const mem = (state.graph.nodes || []).find((n) => n.id === state.selectedNodeId);
-    if (!mem) {
-      idLabel.textContent = "none selected";
-      emptyEl.classList.remove("hidden");
-      bodyEl.classList.add("hidden");
-      clearNode(bodyEl);
-      return;
-    }
-
-    idLabel.textContent = mem.id;
-    emptyEl.classList.add("hidden");
-    bodyEl.classList.remove("hidden");
+  /* ── Shared Inspector Detail Renderer (used by Graph Drawer + Memories Detail Panel) ── */
+  function populateInspectorContent(bodyEl, mem, { onSelectConnected }) {
     clearNode(bodyEl);
-
     const isImpacted = (state.graph.impacted_memory_ids || []).includes(mem.id);
     const badgeRow = makeEl("div", "provenance-row");
     badgeRow.appendChild(makeEl("span", statusBadgeClass(mem.status), mem.status));
@@ -1071,7 +1199,12 @@
       ["Valid To", mem.valid_to || "open (active)"],
       ["Date Prec.", mem.date_precision],
       ["Confidence", Number(mem.confidence).toFixed(2)],
-      ["Source", src ? `${src.name} (${src.source_type}, trust=${Number(src.trust_score).toFixed(2)})` : mem.source_id],
+      [
+        "Source",
+        src
+          ? `${src.name} (${src.source_type}, trust=${Number(src.trust_score).toFixed(2)})`
+          : mem.source_id,
+      ],
       ["Extraction", `${mem.extraction_engine} / ${mem.extraction_provider} / ${mem.model_version}`],
       ["Ext Prompt", mem.prompt_version],
     ];
@@ -1091,14 +1224,14 @@
         const otherId = edge.from_memory_id === mem.id ? edge.to_memory_id : edge.from_memory_id;
         const dir = edge.from_memory_id === mem.id ? "->" : "<-";
         const other = memById.get(otherId);
-        const label = `${edge.relation_type} ${dir} ${other ? other.subject_key + " (" + shortDate(other.valid_from) + ")" : otherId}`;
+        const label = `${edge.relation_type} ${dir} ${
+          other ? `${other.subject_key} (${shortDate(other.valid_from)})` : otherId
+        }`;
         const btn = makeEl("button", "edge-link-btn", label);
         btn.type = "button";
         btn.addEventListener("click", () => {
-          if (other) {
-            state.selectedNodeId = other.id;
-            renderGraph();
-            renderInspector();
+          if (other && onSelectConnected) {
+            onSelectConnected(other.id);
           }
         });
         bodyEl.appendChild(btn);
@@ -1106,14 +1239,93 @@
     }
   }
 
+  function renderInspector() {
+    const drawerEl = el("graph-inspector-drawer");
+    const emptyEl = el("inspector-empty");
+    const bodyEl = el("inspector-body");
+    const idLabel = el("inspector-node-id");
+
+    const mem = (state.graph.nodes || []).find((n) => n.id === state.selectedNodeId);
+    if (drawerEl) {
+      const shouldShowDrawer = state.activeRoute === "/graph" && state.inspectorOpen;
+      drawerEl.classList.toggle("hidden", !shouldShowDrawer);
+    }
+
+    if (!mem) {
+      idLabel.textContent = "none selected";
+      emptyEl.classList.remove("hidden");
+      bodyEl.classList.add("hidden");
+      clearNode(bodyEl);
+      return;
+    }
+
+    idLabel.textContent = mem.id;
+    emptyEl.classList.add("hidden");
+    bodyEl.classList.remove("hidden");
+    populateInspectorContent(bodyEl, mem, {
+      onSelectConnected: (otherId) => {
+        state.selectedNodeId = otherId;
+        state.inspectorOpen = true;
+        renderGraph();
+        renderInspector();
+        renderMemoriesPage();
+      },
+    });
+  }
+
+  /* ── Decisions Page (#/decisions) ── */
+  function populateDecisionEngineFilter() {
+    const selectEl = el("decision-filter-engine");
+    if (!selectEl) return;
+    const prev = state.decisionFilters.engine || "all";
+    const opts = new Set(["llm", "rule_fallback", "policy_guard", "rule_baseline"]);
+    for (const ev of state.decisions || []) {
+      if (ev.decision_engine) opts.add(ev.decision_engine);
+      if (ev.provider && ev.provider !== "none") opts.add(ev.provider);
+    }
+    clearNode(selectEl);
+    const allOpt = makeEl("option", "", "All Providers / Engines");
+    allOpt.value = "all";
+    selectEl.appendChild(allOpt);
+    Array.from(opts).forEach((val) => {
+      const opt = makeEl("option", "", val);
+      opt.value = val;
+      selectEl.appendChild(opt);
+    });
+    selectEl.value = Array.from(opts).includes(prev) ? prev : "all";
+    state.decisionFilters.engine = selectEl.value;
+  }
+
   function renderDecisions() {
     const listEl = el("decisions-list");
     clearNode(listEl);
-    const items = state.decisions || [];
-    el("decision-count-badge").textContent = String(items.length);
+    const allItems = state.decisions || [];
+    const typeFilter = state.decisionFilters.type || "all";
+    const engineFilter = state.decisionFilters.engine || "all";
+
+    const items = allItems.filter((ev) => {
+      if (typeFilter !== "all" && ev.decision !== typeFilter) return false;
+      if (engineFilter !== "all") {
+        if (ev.decision_engine !== engineFilter && ev.provider !== engineFilter) return false;
+      }
+      return true;
+    });
+
+    const isFiltered = typeFilter !== "all" || engineFilter !== "all";
+    el("decision-count-badge").textContent = isFiltered
+      ? `${items.length} / ${allItems.length}`
+      : String(allItems.length);
 
     if (items.length === 0) {
-      listEl.appendChild(makeEl("p", "helper-text", "No decision events logged in this namespace."));
+      listEl.appendChild(
+        makeEl(
+          "p",
+          "helper-text",
+          allItems.length === 0
+            ? "No decision events logged in this namespace."
+            : "No decision events match the active filters."
+        )
+      );
       return;
     }
 
@@ -1167,6 +1379,272 @@
     }
   }
 
+  /* ── Memories Page (#/memories) ── */
+  function renderMemoriesDetail() {
+    const emptyEl = el("memories-detail-empty");
+    const bodyEl = el("memories-detail-body");
+    const idEl = el("memories-detail-id");
+    const showBtn = el("btn-mem-show-graph");
+    if (!emptyEl || !bodyEl || !idEl || !showBtn) return;
+
+    const mem = (state.graph.nodes || []).find((n) => n.id === state.selectedNodeId);
+    if (!mem) {
+      idEl.textContent = "none selected";
+      emptyEl.classList.remove("hidden");
+      bodyEl.classList.add("hidden");
+      showBtn.classList.add("hidden");
+      clearNode(bodyEl);
+      return;
+    }
+
+    idEl.textContent = mem.id;
+    emptyEl.classList.add("hidden");
+    bodyEl.classList.remove("hidden");
+    showBtn.classList.remove("hidden");
+
+    populateInspectorContent(bodyEl, mem, {
+      onSelectConnected: (otherId) => {
+        state.selectedNodeId = otherId;
+        renderMemoriesPage();
+        renderGraph();
+        renderInspector();
+      },
+    });
+  }
+
+  function renderMemoriesPage() {
+    const tbody = el("memories-table-body");
+    const emptyEl = el("memories-empty-state");
+    const countBadge = el("memories-count-badge");
+    if (!tbody || !emptyEl || !countBadge) return;
+
+    clearNode(tbody);
+    const nodes = state.graph.nodes || [];
+    const sources = state.graph.sources || {};
+    const impactedSet = new Set(state.graph.impacted_memory_ids || []);
+    const search = (state.memoryFilters.search || "").trim().toLowerCase();
+    const statusFilter = state.memoryFilters.status || "all";
+
+    const filtered = nodes.filter((m) => {
+      const isImpacted = impactedSet.has(m.id);
+      if (statusFilter === "impacted" && !isImpacted) return false;
+      if (statusFilter !== "all" && statusFilter !== "impacted" && m.status !== statusFilter) {
+        return false;
+      }
+      if (!search) return true;
+      const src = sources[m.source_id];
+      const hay = [
+        m.object_value,
+        m.subject_key,
+        m.predicate_key,
+        m.normalized_claim,
+        JSON.stringify(m.context_tags || {}),
+        src ? `${src.name} ${src.source_type}` : m.source_id,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(search);
+    });
+
+    countBadge.textContent =
+      filtered.length === nodes.length
+        ? `${nodes.length} ${nodes.length === 1 ? "memory" : "memories"}`
+        : `${filtered.length} / ${nodes.length} memories`;
+    emptyEl.classList.toggle("hidden", filtered.length > 0);
+
+    for (const mem of filtered) {
+      const isSelected = state.selectedNodeId === mem.id;
+      const isImpacted = impactedSet.has(mem.id);
+      const src = sources[mem.source_id];
+      const tr = makeEl("tr", isSelected ? "is-selected" : "");
+      tr.tabIndex = 0;
+      tr.setAttribute("data-mem-id", mem.id);
+
+      const tdVal = makeEl("td", "cell-strong", mem.object_value || mem.normalized_claim);
+      const tdSubj = makeEl("td", "cell-mono", `${mem.subject_key} · ${mem.predicate_key}`);
+
+      const tdStatus = makeEl("td");
+      tdStatus.appendChild(makeEl("span", statusBadgeClass(mem.status), mem.status));
+      if (isImpacted) {
+        tdStatus.appendChild(makeEl("span", "badge badge-impacted", "IMPACTED"));
+      }
+
+      const tdFrom = makeEl("td", "cell-mono", shortDate(mem.valid_from));
+      const tdTo = makeEl("td", "cell-mono", shortDate(mem.valid_to));
+
+      const ctxEntries = Object.entries(mem.context_tags || {})
+        .map(([k, v]) => `${k}=${v}`)
+        .join(", ");
+      const tdCtx = makeEl("td", "cell-mono", ctxEntries || "global");
+      const tdSrc = makeEl("td", "", src ? `${src.name} (${src.source_type})` : mem.source_id);
+      const tdTrust = makeEl("td", "cell-mono", src ? Number(src.trust_score).toFixed(2) : "--");
+      const tdConf = makeEl("td", "cell-mono", Number(mem.confidence).toFixed(2));
+
+      tr.append(tdVal, tdSubj, tdStatus, tdFrom, tdTo, tdCtx, tdSrc, tdTrust, tdConf);
+
+      const selectRow = () => {
+        state.selectedNodeId = mem.id;
+        renderMemoriesPage();
+        renderGraph();
+        renderInspector();
+      };
+      tr.addEventListener("click", selectRow);
+      tr.addEventListener("keydown", (evt) => {
+        if (evt.key === "Enter" || evt.key === " ") {
+          evt.preventDefault();
+          selectRow();
+        }
+      });
+
+      tbody.appendChild(tr);
+    }
+
+    renderMemoriesDetail();
+  }
+
+  /* ── Static Evaluation Results & Requirements Page (#/results) ── */
+  function requirementStatusClass(status) {
+    return status === "Implemented" ? "badge badge-active" : "badge badge-modify";
+  }
+
+  function providerStatusClass(statusText) {
+    const low = String(statusText || "").toLowerCase();
+    if (low.includes("available")) return "badge badge-active";
+    if (low.includes("retired") || low.includes("unavailable") || low.includes("http 402")) {
+      return "badge badge-reject";
+    }
+    return "badge badge-warn";
+  }
+
+  function renderResultsPage() {
+    const data = state.resultsData;
+    if (!data) return;
+
+    const frozen = data.frozen_test || {};
+    el("results-disclosure").textContent = data.historical_note || "";
+    el("results-frozen-meta").textContent = `${frozen.tag || "frozen"} (${frozen.prompts || ""}) • SHA256 ${(frozen.sha256 || "").slice(0, 10)}...`;
+
+    const frozenTbody = el("results-frozen-tbody");
+    clearNode(frozenTbody);
+    const failuresEl = el("results-failures-list");
+    clearNode(failuresEl);
+
+    for (const row of frozen.rows || []) {
+      const tr = makeEl("tr");
+      tr.appendChild(makeEl("td", "cell-strong", row.engine));
+      tr.appendChild(makeEl("td", "cell-mono", row.overall));
+      tr.appendChild(makeEl("td", "cell-mono", String(row.macro_f1)));
+      tr.appendChild(makeEl("td", "cell-mono", row.replace));
+      tr.appendChild(makeEl("td", "cell-mono", row.modify));
+      tr.appendChild(makeEl("td", "cell-mono", row.coexist));
+      tr.appendChild(makeEl("td", "cell-mono", row.reject));
+      tr.appendChild(makeEl("td", "cell-mono", row.ooo_ok));
+      tr.appendChild(makeEl("td", "cell-mono", row.imp_ok));
+      tr.appendChild(makeEl("td", "cell-mono", row.recall_at_5));
+      tr.appendChild(makeEl("td", "cell-mono", row.temporal));
+      tr.appendChild(makeEl("td", "cell-mono", row.latency_ms));
+      tr.appendChild(makeEl("td", "", `${row.execution} | err=${row.errors}`));
+      frozenTbody.appendChild(tr);
+
+      const failBox = makeEl("div", "compare-card");
+      failBox.appendChild(
+        makeEl(
+          "div",
+          "decision-card-claim",
+          `${row.engine} — Failing Cases (${(row.failing_cases || []).length}):`
+        )
+      );
+      failBox.appendChild(
+        makeEl("div", "decision-card-reason", (row.failing_cases || []).join("; "))
+      );
+      if (row.failing_temporal && row.failing_temporal.length > 0) {
+        failBox.appendChild(
+          makeEl("div", "muted", `Failing temporal queries: ${row.failing_temporal.join(", ")}`)
+        );
+      }
+      failuresEl.appendChild(failBox);
+    }
+
+    el("results-dev-note").textContent = data.dev_vs_test_note || "";
+    const devTbody = el("results-dev-tbody");
+    clearNode(devTbody);
+    for (const d of data.dev_comparison || []) {
+      const tr = makeEl("tr");
+      tr.appendChild(makeEl("td", "cell-mono", d.run));
+      tr.appendChild(makeEl("td", "cell-strong", d.engine));
+      tr.appendChild(makeEl("td", "cell-mono", d.prompts));
+      tr.appendChild(makeEl("td", "cell-mono", d.cases));
+      tr.appendChild(makeEl("td", "cell-mono", d.accuracy));
+      tr.appendChild(makeEl("td", "cell-mono", d.macro_f1));
+      tr.appendChild(makeEl("td", "cell-mono", d.temporal));
+      tr.appendChild(makeEl("td", "cell-mono", d.latency_ms));
+      tr.appendChild(makeEl("td", "", d.execution));
+      devTbody.appendChild(tr);
+    }
+
+    const provTbody = el("results-providers-tbody");
+    clearNode(provTbody);
+    for (const p of data.provider_availability || []) {
+      const tr = makeEl("tr");
+      tr.appendChild(makeEl("td", "cell-strong", p.provider));
+      tr.appendChild(makeEl("td", "cell-mono", p.model));
+      const tdSt = makeEl("td");
+      tdSt.appendChild(makeEl("span", providerStatusClass(p.status), p.status));
+      tr.appendChild(tdSt);
+      tr.appendChild(makeEl("td", "cell-mono", p.smoke));
+      tr.appendChild(makeEl("td", "", p.notes));
+      provTbody.appendChild(tr);
+    }
+
+    const reqTbody = el("results-requirements-tbody");
+    clearNode(reqTbody);
+    for (const req of data.requirements_checklist || []) {
+      const tr = makeEl("tr");
+      tr.appendChild(makeEl("td", "cell-mono", req.group));
+      const tdReq = makeEl("td");
+      tdReq.appendChild(makeEl("div", "cell-strong", req.requirement));
+      tdReq.appendChild(makeEl("div", "muted", req.description));
+      tr.appendChild(tdReq);
+
+      const tdStatus = makeEl("td");
+      tdStatus.appendChild(makeEl("span", requirementStatusClass(req.status), req.status));
+      tr.appendChild(tdStatus);
+
+      const tdImpl = makeEl("td");
+      tdImpl.appendChild(makeEl("div", "cell-mono", req.files));
+      tdImpl.appendChild(makeEl("div", "muted", req.tests));
+      tr.appendChild(tdImpl);
+
+      tr.appendChild(makeEl("td", "", req.ui));
+      tr.appendChild(makeEl("td", "", req.missing_or_limitations));
+      reqTbody.appendChild(tr);
+    }
+
+    const auditBox = el("results-audit-notes");
+    clearNode(auditBox);
+    auditBox.appendChild(makeEl("strong", "", "Strict Contradictions & CONTRADICTS Edge Audit:"));
+    for (const line of data.strict_contradictions_audit || []) {
+      auditBox.appendChild(makeEl("div", "", line));
+    }
+  }
+
+  async function ensureResultsLoaded() {
+    if (state.resultsLoaded && state.resultsData) {
+      renderResultsPage();
+      return;
+    }
+    try {
+      const res = await fetch("./data/results.json");
+      if (!res.ok) throw new Error(`Failed to load ./data/results.json (HTTP ${res.status})`);
+      state.resultsData = await res.json();
+      state.resultsLoaded = true;
+      renderResultsPage();
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  /* ── Ingestion & Demo Workflows ── */
   function formatNoticeList(notices, isRecorded) {
     const clean = [...new Set(notices || [])];
     if (clean.length === 0) return "";
@@ -1204,10 +1682,10 @@
       if (resp.memory) {
         state.selectedNodeId = resp.memory.id;
       }
+      state.compareDirty = true;
       await refreshAllData({ preserveLayout: true });
       await refreshHealth();
-      scheduleFitGraphView();
-      if (state.activeTab === "compare") {
+      if (state.activeRoute === "/compare") {
         await runCompare();
       }
     } catch (err) {
@@ -1307,7 +1785,6 @@
 
       await refreshAllData({ preserveLayout: false });
       await refreshHealth();
-      scheduleFitGraphView();
 
       // Auto-run Compare tab contrast against the seeded/replayed demo data
       el("compare-query").value = "api_service python_version";
@@ -1343,13 +1820,17 @@
       state.manualPositions.clear();
       state.asOfSelected = null;
       state.selectedNodeId = null;
+      state.inspectorOpen = false;
+      state.lastIngestResp = null;
+      state.compareDirty = true;
+      renderLastIngestResult();
       el("demo-mode-badge").classList.add("hidden");
       el("incoming-stage").classList.add("hidden");
       el("compare-summary").textContent =
         "Namespace reset. Seed or ingest memories to compare MemoryMesh vs append-only storage.";
       await refreshAllData({ preserveLayout: false });
       await refreshHealth();
-      if (state.activeTab === "compare") {
+      if (state.activeRoute === "/compare") {
         await runCompare();
       }
     } catch (err) {
@@ -1359,6 +1840,7 @@
     }
   }
 
+  /* ── Compare vs Naive (#/compare) ── */
   function classifyNaiveEntry(rawText, mmRawSet) {
     if (mmRawSet.has(rawText)) {
       return { cls: "badge badge-active", label: "VALID MATCH" };
@@ -1407,6 +1889,8 @@
 
     try {
       const data = await apiFetch(url);
+      state.compareLoadedOnce = true;
+      state.compareDirty = false;
       el("compare-naive-title").textContent = data.naive_label;
 
       const mmList = el("compare-mm-list");
@@ -1434,7 +1918,7 @@
       const summaryEl = el("compare-summary");
       if (naiveItems.length === 0 && mmItems.length === 0) {
         summaryEl.textContent =
-          "No matching entries in this namespace yet. Click Seed / Replay All to populate the contrast.";
+          "No matching entries in this namespace yet. Click Seed / Replay All on Ingest to populate the contrast.";
       } else {
         const parts = [];
         if (filteredSuperseded > 0) parts.push(`${filteredSuperseded} superseded`);
@@ -1511,25 +1995,42 @@
     }
   }
 
-  function switchTab(tab) {
-    state.activeTab = tab;
-    const isGraph = tab === "graph";
-    el("view-graph").classList.toggle("hidden", !isGraph);
-    el("view-compare").classList.toggle("hidden", isGraph);
-    el("tab-graph").classList.toggle("active", isGraph);
-    el("tab-compare").classList.toggle("active", !isGraph);
-    el("tab-graph").setAttribute("aria-pressed", String(isGraph));
-    el("tab-compare").setAttribute("aria-pressed", String(!isGraph));
-    if (!isGraph) {
-      runCompare();
-    } else {
-      scheduleFitGraphView();
-    }
-  }
-
   function wireEvents() {
     el("btn-dismiss-error").addEventListener("click", hideError);
     el("btn-dismiss-notice").addEventListener("click", hideNotice);
+
+    // Sidebar route navigation + keyboard arrow traversal
+    const navButtons = Array.from(document.querySelectorAll(".nav-btn[data-route]"));
+    navButtons.forEach((btn, idx) => {
+      btn.addEventListener("click", () => {
+        navigateTo(btn.getAttribute("data-route"));
+      });
+      btn.addEventListener("keydown", (evt) => {
+        if (evt.key === "ArrowDown" || evt.key === "ArrowRight") {
+          evt.preventDefault();
+          const next = navButtons[(idx + 1) % navButtons.length];
+          next.focus();
+        } else if (evt.key === "ArrowUp" || evt.key === "ArrowLeft") {
+          evt.preventDefault();
+          const prev = navButtons[(idx - 1 + navButtons.length) % navButtons.length];
+          prev.focus();
+        }
+      });
+    });
+
+    window.addEventListener("hashchange", () => {
+      activateRoute(parseRouteFromHash());
+    });
+
+    let resizeTimer = 0;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (state.activeRoute === "/graph") {
+          scheduleFitGraphView();
+        }
+      }, 120);
+    });
 
     el("btn-load-ns").addEventListener("click", async () => {
       const nextNs = el("namespace-input").value.trim();
@@ -1539,22 +2040,68 @@
       }
       state.namespace = nextNs;
       state.asOfSelected = null;
+      state.lastIngestResp = null;
+      state.compareDirty = true;
+      renderLastIngestResult();
       await refreshAllData({ preserveLayout: false });
+      if (state.activeRoute === "/compare") {
+        await runCompare();
+      }
     });
 
     el("btn-refresh-all").addEventListener("click", async () => {
       await refreshHealth();
       await refreshAllData({ preserveLayout: true });
+      if (state.activeRoute === "/compare") {
+        await runCompare();
+      }
     });
 
-    el("tab-graph").addEventListener("click", () => switchTab("graph"));
-    el("tab-compare").addEventListener("click", () => switchTab("compare"));
+    el("btn-close-inspector").addEventListener("click", () => {
+      state.inspectorOpen = false;
+      renderInspector();
+      scheduleFitGraphView();
+    });
+
+    el("graph-svg").addEventListener("click", () => {
+      if (state.inspectorOpen) {
+        state.inspectorOpen = false;
+        renderInspector();
+      }
+    });
+
+    document.addEventListener("keydown", (evt) => {
+      if (evt.key === "Escape" && state.activeRoute === "/graph" && state.inspectorOpen) {
+        state.inspectorOpen = false;
+        renderInspector();
+      }
+    });
 
     el("btn-demo-seed").addEventListener("click", () => runDemoSeed({ useRecorded: true }));
     el("btn-demo-live").addEventListener("click", () => runDemoSeed({ useRecorded: false }));
     el("btn-demo-reset").addEventListener("click", () => resetDemoNamespace());
     el("btn-empty-seed").addEventListener("click", () => runDemoSeed({ useRecorded: true }));
     el("btn-empty-step1").addEventListener("click", () => ingestSingleClaim(DEMO_STEPS[0].payload));
+
+    el("btn-last-view-graph").addEventListener("click", () => {
+      const btn = el("btn-last-view-graph");
+      const targetId = btn.dataset.targetId || "";
+      if (targetId) {
+        state.selectedNodeId = targetId;
+      }
+      state.inspectorOpen = true;
+      renderGraph();
+      renderInspector();
+      navigateTo("/graph");
+    });
+
+    el("btn-mem-show-graph").addEventListener("click", () => {
+      if (!state.selectedNodeId) return;
+      state.inspectorOpen = true;
+      renderGraph();
+      renderInspector();
+      navigateTo("/graph");
+    });
 
     el("ingest-text").addEventListener("input", () => {
       el("char-count").textContent = `${el("ingest-text").value.length} / 2000`;
@@ -1621,6 +2168,31 @@
       if (cps[idx]) selectAsOf(cps[idx]);
     });
 
+    el("decision-filter-type").addEventListener("change", () => {
+      state.decisionFilters.type = el("decision-filter-type").value;
+      renderDecisions();
+    });
+    el("decision-filter-engine").addEventListener("change", () => {
+      state.decisionFilters.engine = el("decision-filter-engine").value;
+      renderDecisions();
+    });
+    el("btn-decisions-clear").addEventListener("click", () => {
+      state.decisionFilters.type = "all";
+      state.decisionFilters.engine = "all";
+      el("decision-filter-type").value = "all";
+      el("decision-filter-engine").value = "all";
+      renderDecisions();
+    });
+
+    el("memories-filter-input").addEventListener("input", () => {
+      state.memoryFilters.search = el("memories-filter-input").value;
+      renderMemoriesPage();
+    });
+    el("memories-filter-status").addEventListener("change", () => {
+      state.memoryFilters.status = el("memories-filter-status").value;
+      renderMemoriesPage();
+    });
+
     el("btn-preset-current-prod").addEventListener("click", () => applyComparePreset("current-prod"));
     el("btn-preset-before-2026").addEventListener("click", () => applyComparePreset("before-2026"));
     el("btn-preset-sandbox").addEventListener("click", () => applyComparePreset("sandbox"));
@@ -1636,9 +2208,20 @@
   document.addEventListener("DOMContentLoaded", async () => {
     renderStepButtons();
     updatePresetButtonStyles();
+    renderLastIngestResult();
     wireEvents();
+
+    const initialRoute = parseRouteFromHash();
+    if (!window.location.hash || window.location.hash === "#") {
+      navigateTo(initialRoute, { replace: true });
+    } else {
+      activateRoute(initialRoute);
+    }
+
     await refreshHealth();
     await refreshAllData({ preserveLayout: false });
-    scheduleFitGraphView();
+    if (state.activeRoute === "/graph") {
+      scheduleFitGraphView();
+    }
   });
 })();
