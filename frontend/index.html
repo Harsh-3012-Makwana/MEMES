@@ -38,7 +38,7 @@
         <span id="pill-health" class="status-pill neutral">API: checking...</span>
         <span id="pill-provider" class="status-pill neutral">LLM: checking...</span>
         <span id="pill-quota" class="status-pill neutral">Quota: --</span>
-        <button id="btn-refresh-all" type="button" class="btn btn-ghost btn-sm" title="Refresh graph & health">Refresh</button>
+        <button id="btn-refresh-all" type="button" class="btn btn-ghost btn-sm" title="Refresh graph & health" data-tooltip="Refresh health & graph">Refresh</button>
       </div>
     </header>
 
@@ -134,18 +134,22 @@
         <section id="view-graph" class="graph-view">
           <div class="canvas-toolbar">
             <div class="toolbar-group">
-              <button id="btn-zoom-in" type="button" class="btn btn-ghost btn-xs" title="Zoom In">+</button>
-              <button id="btn-zoom-out" type="button" class="btn btn-ghost btn-xs" title="Zoom Out">-</button>
-              <button id="btn-fit-view" type="button" class="btn btn-ghost btn-xs">Fit</button>
-              <button id="btn-relayout" type="button" class="btn btn-ghost btn-xs">Re-layout</button>
+              <button id="btn-zoom-in" type="button" class="btn btn-ghost btn-xs" title="Zoom In" data-tooltip="Zoom in" aria-label="Zoom In">+</button>
+              <button id="btn-zoom-out" type="button" class="btn btn-ghost btn-xs" title="Zoom Out" data-tooltip="Zoom out" aria-label="Zoom Out">-</button>
+              <button id="btn-fit-view" type="button" class="btn btn-ghost btn-xs" data-tooltip="Fit all nodes">Fit</button>
+              <button id="btn-relayout" type="button" class="btn btn-ghost btn-xs" data-tooltip="Reset manual positions">Re-layout</button>
             </div>
-            <div class="toolbar-group legend-pills">
+            <div class="toolbar-group legend-pills" aria-label="Graph Status and Edge Legend">
               <span class="legend-item"><i class="dot dot-active"></i>active</span>
               <span class="legend-item"><i class="dot dot-superseded"></i>superseded</span>
               <span class="legend-item"><i class="dot dot-modified"></i>modified</span>
-              <span class="legend-item"><i class="line-timeline"></i>timeline order</span>
-              <span class="legend-item"><i class="line-dep"></i>depends_on</span>
               <span class="legend-item"><i class="dot dot-impacted"></i>impacted</span>
+              <span class="legend-item"><i class="line-timeline"></i>timeline order</span>
+              <span class="legend-item"><i class="line-coexist"></i>coexists</span>
+              <span class="legend-item"><i class="line-modifies"></i>modifies</span>
+              <span class="legend-item"><i class="line-supersedes"></i>supersedes</span>
+              <span class="legend-item"><i class="line-dep"></i>depends_on</span>
+              <span class="legend-item"><i class="line-contradicts"></i>contradicts</span>
             </div>
             <div class="toolbar-group">
               <label class="checkbox-inline">

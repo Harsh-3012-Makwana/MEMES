@@ -96,6 +96,9 @@
     manualPositions: new Map(),
     zoomBehavior: null,
     currentTransform: window.d3 ? window.d3.zoomIdentity : { x: 0, y: 0, k: 1 },
+    gridRafId: 0,
+    pendingGridTransform: null,
+    restoreFocusNodeId: null,
     incomingTimer: null,
     noticeTimer: null,
     activeComparePreset: "current-prod",
@@ -143,12 +146,23 @@
   }
 
   function edgeColor(relType) {
-    if (relType === "TIMELINE_ORDER") return "#38bdf8";
-    if (relType === "SUPERSEDES" || relType === "CONTRADICTS") return "#f43f5e";
-    if (relType === "MODIFIES") return "#f59e0b";
-    if (relType === "DEPENDS_ON") return "#a78bfa";
-    if (relType === "COEXISTS_WITH") return "#10b981";
-    return "#38bdf8";
+    if (relType === "TIMELINE_ORDER") return "#56CCF2";
+    if (relType === "CONTRADICTS") return "#F44D6D";
+    if (relType === "SUPERSEDES") return "#E8B4DA";
+    if (relType === "MODIFIES") return "#F5B841";
+    if (relType === "DEPENDS_ON") return "#C9CBD9";
+    if (relType === "COEXISTS_WITH") return "#00D6A3";
+    if (relType === "SUPPORTS") return "#7DD3FC";
+    return "#56CCF2";
+  }
+
+  function edgeDashArray(relType) {
+    if (relType === "DEPENDS_ON") return "6,4";
+    if (relType === "COEXISTS_WITH") return "2,4";
+    if (relType === "SUPERSEDES") return "8,4";
+    if (relType === "MODIFIES") return "6,3,2,3";
+    if (relType === "CONTRADICTS") return "4,3";
+    return null;
   }
 
   function showError(msg) {
@@ -295,8 +309,10 @@
 
     const metaRow = el("incoming-meta-row");
     clearNode(metaRow);
-    metaRow.appendChild(makeEl("span", "prov-chip", `engine=${ev.decision_engine}`));
-    metaRow.appendChild(makeEl("span", "prov-chip", `provider=${ev.provider}`));
+    const engineChipClass =
+      ev.decision_engine === "llm" ? "prov-chip prov-chip-ai" : "prov-chip";
+    metaRow.appendChild(makeEl("span", engineChipClass, `engine=${ev.decision_engine}`));
+    metaRow.appendChild(makeEl("span", engineChipClass, `provider=${ev.provider}`));
     metaRow.appendChild(makeEl("span", "prov-chip", `model=${ev.model_version}`));
     metaRow.appendChild(makeEl("span", "prov-chip", `prompt=${ev.prompt_version}`));
     if (isRecorded) {
@@ -326,7 +342,7 @@
       const pPill = el("pill-provider");
       if (ready.length > 0) {
         pPill.textContent = `Primary: ${ready[0].name} (${ready[0].model})`;
-        pPill.className = "status-pill ok";
+        pPill.className = "status-pill ok badge-ai";
       } else if (cooldown.length > 0) {
         pPill.textContent = `Cooldown: ${cooldown[0].name}`;
         pPill.className = "status-pill warn";
@@ -375,13 +391,28 @@
     scheduleFitGraphView();
   }
 
-  function updateGridTransform(transform) {
+  function applyGridTransformNow(transform) {
     const wrap = el("canvas-wrap");
     if (!wrap) return;
     const spacing = Math.max(12, Math.min(48, 24 * transform.k));
     wrap.style.setProperty("--grid-x", `${transform.x}px`);
     wrap.style.setProperty("--grid-y", `${transform.y}px`);
     wrap.style.setProperty("--grid-size", `${spacing}px`);
+  }
+
+  function updateGridTransform(transform) {
+    state.pendingGridTransform = transform;
+    if (typeof window.requestAnimationFrame !== "function") {
+      applyGridTransformNow(transform);
+      return;
+    }
+    if (state.gridRafId) return;
+    state.gridRafId = window.requestAnimationFrame(() => {
+      state.gridRafId = 0;
+      if (state.pendingGridTransform) {
+        applyGridTransformNow(state.pendingGridTransform);
+      }
+    });
   }
 
   function timeOrderKey(mem) {
@@ -588,13 +619,13 @@
     const d3 = window.d3;
     const defs = makeSvgEl("defs");
     const markerSpecs = [
-      ["arrow-TIMELINE_ORDER", "#38bdf8"],
-      ["arrow-SUPERSEDES", "#f43f5e"],
-      ["arrow-CONTRADICTS", "#f43f5e"],
-      ["arrow-MODIFIES", "#f59e0b"],
-      ["arrow-DEPENDS_ON", "#a78bfa"],
-      ["arrow-COEXISTS_WITH", "#10b981"],
-      ["arrow-SUPPORTS", "#38bdf8"],
+      ["arrow-TIMELINE_ORDER", "#56CCF2"],
+      ["arrow-SUPERSEDES", "#E8B4DA"],
+      ["arrow-CONTRADICTS", "#F44D6D"],
+      ["arrow-MODIFIES", "#F5B841"],
+      ["arrow-DEPENDS_ON", "#C9CBD9"],
+      ["arrow-COEXISTS_WITH", "#00D6A3"],
+      ["arrow-SUPPORTS", "#7DD3FC"],
     ];
     for (const [id, color] of markerSpecs) {
       const m = makeSvgEl("marker", {
@@ -652,12 +683,9 @@
         d: geom.d,
         class: `mm-edge-path${dimmed ? " dimmed" : ""}`,
         stroke: color,
-        "stroke-dasharray":
-          e.relation_type === "DEPENDS_ON"
-            ? "6,4"
-            : e.relation_type === "COEXISTS_WITH"
-            ? "2,4"
-            : null,
+        "stroke-width": e.relation_type === "CONTRADICTS" ? "2.25" : "2",
+        "stroke-opacity": e.relation_type === "DEPENDS_ON" ? "0.78" : null,
+        "stroke-dasharray": edgeDashArray(e.relation_type),
         "marker-end": `url(#arrow-${e.relation_type})`,
       });
       gEdge.appendChild(path);
@@ -706,7 +734,7 @@
       const isImpacted = impactedSet.has(mem.id);
       const isDimmed = activeAtAsOfIds !== null && !activeAtAsOfIds.has(mem.id);
 
-      const classes = ["mm-node"];
+      const classes = ["mm-node", `mm-node-${mem.status}`];
       if (isSelected) classes.push("selected");
       if (isImpacted) classes.push("impacted");
       if (isDimmed) classes.push("dimmed");
@@ -714,24 +742,33 @@
       const gNode = makeSvgEl("g", {
         class: classes.join(" "),
         transform: `translate(${p.x - NODE_W / 2}, ${p.y - NODE_H / 2})`,
+        tabindex: "0",
+        role: "button",
+        "data-mem-id": mem.id,
+        "aria-label": `${mem.subject_key} ${mem.predicate_key} ${mem.object_value} (${mem.status})`,
       });
+      const svgTitle = makeSvgEl("title");
+      svgTitle.textContent = `${mem.normalized_claim} [${mem.status}] (${shortDate(mem.valid_from)} -> ${shortDate(mem.valid_to)})`;
+      gNode.appendChild(svgTitle);
 
       gNode.appendChild(
         makeSvgEl("rect", {
           width: NODE_W,
           height: NODE_H,
-          rx: 10,
+          rx: 14,
           class: "mm-node-card",
         })
       );
 
       // Left semantic status stripe
       const stripeColor =
-        mem.status === "active"
-          ? "#10b981"
+        isImpacted
+          ? "#FF824D"
+          : mem.status === "active"
+          ? "#00D6A3"
           : mem.status === "modified"
-          ? "#f59e0b"
-          : "#f43f5e";
+          ? "#F5B841"
+          : "#6E738A";
       gNode.appendChild(
         makeSvgEl("rect", {
           x: 0,
@@ -746,15 +783,19 @@
       // Status chip (top right)
       const statusLabel = isImpacted ? "IMPACTED" : mem.status.toUpperCase();
       const statusBgColor = isImpacted
-        ? "rgba(245, 158, 11, 0.25)"
+        ? "rgba(255, 130, 77, 0.18)"
         : mem.status === "active"
-        ? "rgba(16, 185, 129, 0.2)"
-        : "rgba(244, 63, 94, 0.2)";
+        ? "rgba(0, 214, 163, 0.16)"
+        : mem.status === "modified"
+        ? "rgba(245, 184, 65, 0.16)"
+        : "rgba(132, 136, 158, 0.16)";
       const statusTxtColor = isImpacted
-        ? "#fcd34d"
+        ? "#FFC4AA"
         : mem.status === "active"
-        ? "#6ee7b7"
-        : "#fda4af";
+        ? "#7DF9D6"
+        : mem.status === "modified"
+        ? "#FCE19C"
+        : "#C9CBD9";
       const pillW = statusLabel.length * 6.2 + 12;
       gNode.appendChild(
         makeSvgEl("rect", {
@@ -795,7 +836,7 @@
       const subEl = makeSvgEl("text", {
         x: 16,
         y: 52,
-        fill: "#7dd3fc",
+        fill: "#A6E8FC",
         "font-size": 11,
         "font-weight": 600,
       });
@@ -806,9 +847,9 @@
       const dateEl = makeSvgEl("text", {
         x: 16,
         y: 74,
-        fill: "#cbd5e1",
+        fill: "#D4D5E2",
         "font-size": 11,
-        "font-family": "ui-monospace, Consolas, monospace",
+        "font-family": "ui-monospace, Menlo, Consolas, monospace",
       });
       dateEl.textContent = `${shortDate(mem.valid_from)} -> ${shortDate(mem.valid_to)}`;
       gNode.appendChild(dateEl);
@@ -820,7 +861,7 @@
       const ctxTxt = makeSvgEl("text", {
         x: 16,
         y: 98,
-        fill: "#94a3b8",
+        fill: "#A3A3B2",
         "font-size": 10.5,
       });
       ctxTxt.textContent = ctxEntries ? `[${ctxEntries}]` : "[global]";
@@ -829,10 +870,10 @@
       const confTxt = makeSvgEl("text", {
         x: NODE_W - 12,
         y: 98,
-        fill: "#94a3b8",
+        fill: "#A3A3B2",
         "font-size": 10.5,
         "text-anchor": "end",
-        "font-family": "ui-monospace, Consolas, monospace",
+        "font-family": "ui-monospace, Menlo, Consolas, monospace",
       });
       confTxt.textContent = `conf ${Number(mem.confidence).toFixed(2)}`;
       gNode.appendChild(confTxt);
@@ -842,6 +883,17 @@
         state.selectedNodeId = mem.id;
         renderGraph();
         renderInspector();
+      });
+
+      gNode.addEventListener("keydown", (evt) => {
+        if (evt.key === "Enter" || evt.key === " ") {
+          evt.preventDefault();
+          evt.stopPropagation();
+          state.selectedNodeId = mem.id;
+          state.restoreFocusNodeId = mem.id;
+          renderGraph();
+          renderInspector();
+        }
       });
 
       d3.select(gNode).call(
@@ -880,6 +932,15 @@
     const svgSel = d3.select(svgEl);
     svgSel.call(zoom);
     svgSel.call(zoom.transform, state.currentTransform);
+
+    if (state.restoreFocusNodeId) {
+      const targetId = state.restoreFocusNodeId;
+      state.restoreFocusNodeId = null;
+      const focusNode = svgEl.querySelector(`[data-mem-id="${targetId}"]`);
+      if (focusNode && typeof focusNode.focus === "function") {
+        focusNode.focus({ preventScroll: true });
+      }
+    }
   }
 
   function fitGraphView() {
@@ -1063,10 +1124,15 @@
 
       const rightTags = makeEl("div", "provenance-row");
       const isFallback = ev.decision_engine === "rule_fallback";
+      const isAiEngine = ev.decision_engine === "llm";
       rightTags.appendChild(
         makeEl(
           "span",
-          isFallback ? "badge badge-fallback" : "badge badge-muted",
+          isFallback
+            ? "badge badge-fallback"
+            : isAiEngine
+            ? "badge badge-ai"
+            : "badge badge-muted",
           `engine=${ev.decision_engine}`
         )
       );
@@ -1080,7 +1146,9 @@
       card.appendChild(makeEl("p", "decision-card-reason", ev.reason));
 
       const prov = makeEl("div", "provenance-row");
-      prov.appendChild(makeEl("span", "prov-chip", `provider=${ev.provider}`));
+      prov.appendChild(
+        makeEl("span", isAiEngine ? "prov-chip prov-chip-ai" : "prov-chip", `provider=${ev.provider}`)
+      );
       prov.appendChild(makeEl("span", "prov-chip", `model=${ev.model_version}`));
       prov.appendChild(makeEl("span", "prov-chip", `prompt=${ev.prompt_version}`));
       prov.appendChild(makeEl("span", "prov-chip", `${ev.latency_ms}ms`));
