@@ -77,8 +77,8 @@
   ];
 
   const SVG_NS = "http://www.w3.org/2000/svg";
-  const NODE_W = 246;
-  const NODE_H = 104;
+  const NODE_W = 264;
+  const NODE_H = 114;
 
   const state = {
     namespace: "demo",
@@ -97,6 +97,8 @@
     zoomBehavior: null,
     currentTransform: window.d3 ? window.d3.zoomIdentity : { x: 0, y: 0, k: 1 },
     incomingTimer: null,
+    noticeTimer: null,
+    activeComparePreset: "current-prod",
   };
 
   function el(id) {
@@ -141,6 +143,7 @@
   }
 
   function edgeColor(relType) {
+    if (relType === "TIMELINE_ORDER") return "#38bdf8";
     if (relType === "SUPERSEDES" || relType === "CONTRADICTS") return "#f43f5e";
     if (relType === "MODIFIES") return "#f59e0b";
     if (relType === "DEPENDS_ON") return "#a78bfa";
@@ -159,11 +162,17 @@
   }
 
   function showNotice(msg) {
+    clearTimeout(state.noticeTimer);
     el("notice-banner-text").textContent = msg;
     el("notice-banner").classList.remove("hidden");
+    state.noticeTimer = setTimeout(() => {
+      hideNotice();
+    }, 6000);
   }
 
   function hideNotice() {
+    clearTimeout(state.noticeTimer);
+    state.noticeTimer = null;
     el("notice-banner").classList.add("hidden");
     el("notice-banner-text").textContent = "";
   }
@@ -178,7 +187,20 @@
   }
 
   async function apiFetch(path, options) {
-    const res = await fetch(path, options);
+    const reqOpts = options ? { ...options } : {};
+    const method = (reqOpts.method || "GET").toUpperCase();
+    if (method === "POST" || method === "PUT" || method === "PATCH") {
+      reqOpts.headers = {
+        "Content-Type": "application/json",
+        ...(reqOpts.headers || {}),
+      };
+      if (reqOpts.body === undefined || reqOpts.body === null || String(reqOpts.body).trim() === "") {
+        reqOpts.body = JSON.stringify({});
+      } else if (typeof reqOpts.body !== "string") {
+        reqOpts.body = JSON.stringify(reqOpts.body);
+      }
+    }
+    const res = await fetch(path, reqOpts);
     let data = null;
     try {
       data = await res.json();
@@ -350,6 +372,7 @@
     renderTimelineDock();
     renderInspector();
     renderDecisions();
+    scheduleFitGraphView();
   }
 
   function updateGridTransform(transform) {
@@ -361,43 +384,164 @@
     wrap.style.setProperty("--grid-size", `${spacing}px`);
   }
 
-  function computeLayoutPositions(nodes, edges) {
-    const pos = new Map();
-    if (nodes.length === 0) return pos;
+  function timeOrderKey(mem) {
+    const raw = mem.valid_from || mem.ingested_at || mem.created_at || "";
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) ? ms : Number.MAX_SAFE_INTEGER;
+  }
 
-    if (window.dagre && window.dagre.graphlib && window.dagre.layout) {
-      const g = new window.dagre.graphlib.Graph({ multigraph: true });
-      g.setGraph({ rankdir: "LR", nodesep: 42, ranksep: 105, marginx: 40, marginy: 40 });
-      g.setDefaultEdgeLabel(() => ({}));
+  function compareMemoriesChronological(a, b) {
+    const ta = timeOrderKey(a);
+    const tb = timeOrderKey(b);
+    if (ta !== tb) return ta - tb;
+    const ra = a.valid_from || a.ingested_at || a.created_at || "";
+    const rb = b.valid_from || b.ingested_at || b.created_at || "";
+    if (ra !== rb) return ra < rb ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  }
 
-      for (const n of nodes) {
-        g.setNode(n.id, { width: NODE_W, height: NODE_H });
+  function contextSignature(tags) {
+    const entries = Object.entries(tags || {}).sort(([ka], [kb]) => (ka < kb ? -1 : ka > kb ? 1 : 0));
+    return entries.map(([k, v]) => `${k}=${v}`).join(",");
+  }
+
+  function buildTimelineAndDisplayEdges(visibleNodes, storedEdges) {
+    const nodeMap = new Map(visibleNodes.map((n) => [n.id, n]));
+    const parent = new Map(visibleNodes.map((n) => [n.id, n.id]));
+
+    function find(id) {
+      let cur = id;
+      while (parent.get(cur) !== cur) {
+        cur = parent.get(cur);
       }
-      const nodeSet = new Set(nodes.map((n) => n.id));
-      for (const e of edges) {
-        if (nodeSet.has(e.from_memory_id) && nodeSet.has(e.to_memory_id)) {
-          g.setEdge(e.from_memory_id, e.to_memory_id, {}, e.id);
-        }
+      let p = id;
+      while (p !== cur) {
+        const next = parent.get(p);
+        parent.set(p, cur);
+        p = next;
       }
-      window.dagre.layout(g);
-      for (const n of nodes) {
-        const laid = g.node(n.id);
-        if (laid && Number.isFinite(laid.x) && Number.isFinite(laid.y)) {
-          pos.set(n.id, { x: laid.x, y: laid.y });
+      return cur;
+    }
+
+    function union(a, b) {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent.set(rb, ra);
+    }
+
+    const byKey = new Map();
+    for (const n of visibleNodes) {
+      const key = `${n.subject_key}||${n.predicate_key}||${contextSignature(n.context_tags)}`;
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key).push(n.id);
+    }
+    for (const ids of byKey.values()) {
+      for (let i = 1; i < ids.length; i += 1) {
+        union(ids[0], ids[i]);
+      }
+    }
+
+    for (const e of storedEdges) {
+      if (
+        (e.relation_type === "SUPERSEDES" || e.relation_type === "MODIFIES") &&
+        nodeMap.has(e.from_memory_id) &&
+        nodeMap.has(e.to_memory_id)
+      ) {
+        const na = nodeMap.get(e.from_memory_id);
+        const nb = nodeMap.get(e.to_memory_id);
+        if (contextSignature(na.context_tags) === contextSignature(nb.context_tags)) {
+          union(na.id, nb.id);
         }
       }
     }
 
-    // Fallback grid for any unplaced nodes + preserve manual drags
-    nodes.forEach((n, idx) => {
+    const components = new Map();
+    for (const n of visibleNodes) {
+      const root = find(n.id);
+      if (!components.has(root)) components.set(root, []);
+      components.get(root).push(n);
+    }
+
+    const displayEdges = [];
+    const chainComponentOf = new Map();
+    for (const [root, members] of components.entries()) {
+      for (const m of members) chainComponentOf.set(m.id, root);
+      if (members.length < 2) continue;
+      const ordered = [...members].sort(compareMemoriesChronological);
+      for (let i = 0; i < ordered.length - 1; i += 1) {
+        displayEdges.push({
+          id: `timeline_${ordered[i].id}_${ordered[i + 1].id}`,
+          from_memory_id: ordered[i].id,
+          to_memory_id: ordered[i + 1].id,
+          relation_type: "TIMELINE_ORDER",
+          label: "timeline order",
+        });
+      }
+    }
+
+    for (const e of storedEdges) {
+      if (!nodeMap.has(e.from_memory_id) || !nodeMap.has(e.to_memory_id)) continue;
+      const sameChain =
+        chainComponentOf.get(e.from_memory_id) === chainComponentOf.get(e.to_memory_id);
+      if (
+        sameChain &&
+        (e.relation_type === "SUPERSEDES" || e.relation_type === "MODIFIES")
+      ) {
+        continue;
+      }
+      displayEdges.push({
+        id: e.id,
+        from_memory_id: e.from_memory_id,
+        to_memory_id: e.to_memory_id,
+        relation_type: e.relation_type,
+        label: e.relation_type,
+      });
+    }
+
+    return { displayEdges, chainComponentOf, components };
+  }
+
+  function computeLayoutPositions(visibleNodes, chainInfo) {
+    const pos = new Map();
+    if (visibleNodes.length === 0) return pos;
+
+    const sortedNodes = [...visibleNodes].sort(compareMemoriesChronological);
+    const colGap = NODE_W + 84;
+    const rowGap = NODE_H + 56;
+    const startX = 190;
+    const startY = 120;
+
+    // Assign X column strictly left-to-right by distinct chronological valid_from
+    const distinctTimes = [];
+    for (const n of sortedNodes) {
+      const key = n.valid_from || n.ingested_at || n.created_at || n.id;
+      if (distinctTimes.length === 0 || distinctTimes[distinctTimes.length - 1] !== key) {
+        distinctTimes.push(key);
+      }
+    }
+    const timeColIndex = new Map(distinctTimes.map((t, idx) => [t, idx]));
+
+    // Assign stable track rows (largest/primary version chain on top track, others cleanly below)
+    const { chainComponentOf, components } = chainInfo;
+    const orderedComponents = [...components.entries()].sort((a, b) => {
+      if (b[1].length !== a[1].length) return b[1].length - a[1].length;
+      const firstA = [...a[1]].sort(compareMemoriesChronological)[0];
+      const firstB = [...b[1]].sort(compareMemoriesChronological)[0];
+      return compareMemoriesChronological(firstA, firstB);
+    });
+    const trackRowIndex = new Map(orderedComponents.map(([root], idx) => [root, idx]));
+
+    for (const n of sortedNodes) {
       if (state.manualPositions.has(n.id)) {
         pos.set(n.id, state.manualPositions.get(n.id));
-      } else if (!pos.has(n.id)) {
-        const col = idx % 3;
-        const row = Math.floor(idx / 3);
-        pos.set(n.id, { x: 180 + col * (NODE_W + 90), y: 110 + row * (NODE_H + 60) });
+      } else {
+        const tKey = n.valid_from || n.ingested_at || n.created_at || n.id;
+        const col = timeColIndex.get(tKey) || 0;
+        const compRoot = chainComponentOf.get(n.id) || n.id;
+        const row = trackRowIndex.get(compRoot) || 0;
+        pos.set(n.id, { x: startX + col * colGap, y: startY + row * rowGap });
       }
-    });
+    }
     return pos;
   }
 
@@ -408,7 +552,7 @@
     const nx = -dy / dist;
     const ny = dx / dist;
     const offsetStep = pairTotal > 1 ? (pairIndex - (pairTotal - 1) / 2) * 34 : 0;
-    const curveLift = offsetStep === 0 ? Math.min(28, dist * 0.08) : offsetStep;
+    const curveLift = offsetStep === 0 ? Math.min(24, dist * 0.06) : offsetStep;
 
     const sx = srcPos.x;
     const sy = srcPos.y;
@@ -431,12 +575,11 @@
     const visibleNodes = state.showHistory
       ? allNodes
       : allNodes.filter((n) => n.status === "active");
-    const visibleIds = new Set(visibleNodes.map((n) => n.id));
-    const visibleEdges = allEdges.filter(
-      (e) => visibleIds.has(e.from_memory_id) && visibleIds.has(e.to_memory_id)
-    );
 
-    el("graph-counts-pill").textContent = `${visibleNodes.length} nodes / ${visibleEdges.length} edges`;
+    const chainInfo = buildTimelineAndDisplayEdges(visibleNodes, allEdges);
+    const displayEdges = chainInfo.displayEdges;
+
+    el("graph-counts-pill").textContent = `${visibleNodes.length} nodes / ${displayEdges.length} edges`;
     emptyEl.classList.toggle("hidden", visibleNodes.length > 0);
 
     clearNode(svgEl);
@@ -445,6 +588,7 @@
     const d3 = window.d3;
     const defs = makeSvgEl("defs");
     const markerSpecs = [
+      ["arrow-TIMELINE_ORDER", "#38bdf8"],
       ["arrow-SUPERSEDES", "#f43f5e"],
       ["arrow-CONTRADICTS", "#f43f5e"],
       ["arrow-MODIFIES", "#f59e0b"],
@@ -475,22 +619,21 @@
     viewport.appendChild(edgeLayer);
     viewport.appendChild(nodeLayer);
 
-    const pos = computeLayoutPositions(visibleNodes, visibleEdges);
+    const pos = computeLayoutPositions(visibleNodes, chainInfo);
     const activeAtAsOfIds = state.asOfSelected
       ? new Set((state.timeline.active_at_as_of || []).map((m) => m.id))
       : null;
     const impactedSet = new Set(state.graph.impacted_memory_ids || []);
 
-    // Group parallel edges between node pairs to curve cleanly apart
     const pairBuckets = new Map();
-    for (const e of visibleEdges) {
+    for (const e of displayEdges) {
       const pairKey = [e.from_memory_id, e.to_memory_id].sort().join("|");
       if (!pairBuckets.has(pairKey)) pairBuckets.set(pairKey, []);
       pairBuckets.get(pairKey).push(e);
     }
 
     const edgeRefs = [];
-    for (const e of visibleEdges) {
+    for (const e of displayEdges) {
       const srcPos = pos.get(e.from_memory_id);
       const dstPos = pos.get(e.to_memory_id);
       if (!srcPos || !dstPos) continue;
@@ -519,8 +662,8 @@
       });
       gEdge.appendChild(path);
 
-      const labelText = e.relation_type;
-      const lblW = labelText.length * 6.2 + 12;
+      const labelText = e.label || e.relation_type;
+      const lblW = labelText.length * 6.2 + 14;
       const lblBg = makeSvgEl("rect", {
         x: geom.lx - lblW / 2,
         y: geom.ly - 9,
@@ -600,18 +743,7 @@
         })
       );
 
-      // Header: Subject + Predicate & Status pill
-      const hdr = makeSvgEl("text", {
-        x: 14,
-        y: 20,
-        fill: "#7dd3fc",
-        "font-size": 11,
-        "font-weight": 700,
-      });
-      const subjLabel = `${mem.subject_key} · ${mem.predicate_key}`;
-      hdr.textContent = subjLabel.length > 27 ? subjLabel.slice(0, 26) + "..." : subjLabel;
-      gNode.appendChild(hdr);
-
+      // Status chip (top right)
       const statusLabel = isImpacted ? "IMPACTED" : mem.status.toUpperCase();
       const statusBgColor = isImpacted
         ? "rgba(245, 158, 11, 0.25)"
@@ -623,22 +755,22 @@
         : mem.status === "active"
         ? "#6ee7b7"
         : "#fda4af";
-      const pillW = statusLabel.length * 6 + 10;
+      const pillW = statusLabel.length * 6.2 + 12;
       gNode.appendChild(
         makeSvgEl("rect", {
-          x: NODE_W - pillW - 8,
-          y: 8,
+          x: NODE_W - pillW - 10,
+          y: 10,
           width: pillW,
-          height: 16,
-          rx: 8,
+          height: 18,
+          rx: 9,
           fill: statusBgColor,
         })
       );
       const stTxt = makeSvgEl("text", {
-        x: NODE_W - pillW / 2 - 8,
-        y: 16,
+        x: NODE_W - pillW / 2 - 10,
+        y: 19,
         fill: statusTxtColor,
-        "font-size": 8.5,
+        "font-size": 9,
         "font-weight": 700,
         "text-anchor": "middle",
         "dominant-baseline": "central",
@@ -646,41 +778,64 @@
       stTxt.textContent = statusLabel;
       gNode.appendChild(stTxt);
 
-      // Claim text lines (plain SVG textContent only)
-      const lines = wrapLines(mem.normalized_claim || mem.raw_text, 34, 2);
-      lines.forEach((ln, idx) => {
-        const t = makeSvgEl("text", {
-          x: 14,
-          y: 41 + idx * 15,
-          fill: "#e2e8f0",
-          "font-size": 11.5,
-        });
-        t.textContent = ln;
-        gNode.appendChild(t);
+      // Primary headline: object value (16px+, no truncated predicate as headline)
+      const rawObj = mem.object_value || mem.normalized_claim || mem.subject_key;
+      const headlineLines = wrapLines(rawObj, 17, 1);
+      const headlineEl = makeSvgEl("text", {
+        x: 16,
+        y: 28,
+        class: "mm-node-headline",
+        "font-size": headlineLines[0] && headlineLines[0].length > 15 ? 16 : 18,
       });
+      headlineEl.textContent = headlineLines[0] || rawObj;
+      gNode.appendChild(headlineEl);
 
-      // Context pill + temporal validity footer
+      // Secondary subject + predicate line
+      const subLines = wrapLines(`${mem.subject_key} · ${mem.predicate_key}`, 36, 1);
+      const subEl = makeSvgEl("text", {
+        x: 16,
+        y: 52,
+        fill: "#7dd3fc",
+        "font-size": 11,
+        "font-weight": 600,
+      });
+      subEl.textContent = subLines[0] || mem.subject_key;
+      gNode.appendChild(subEl);
+
+      // Date range row
+      const dateEl = makeSvgEl("text", {
+        x: 16,
+        y: 74,
+        fill: "#cbd5e1",
+        "font-size": 11,
+        "font-family": "ui-monospace, Consolas, monospace",
+      });
+      dateEl.textContent = `${shortDate(mem.valid_from)} -> ${shortDate(mem.valid_to)}`;
+      gNode.appendChild(dateEl);
+
+      // Context tag & confidence bottom row
       const ctxEntries = Object.entries(mem.context_tags || {})
         .map(([k, v]) => `${k}=${v}`)
         .join(" ");
       const ctxTxt = makeSvgEl("text", {
-        x: 14,
-        y: 78,
+        x: 16,
+        y: 98,
         fill: "#94a3b8",
-        "font-size": 10,
+        "font-size": 10.5,
       });
       ctxTxt.textContent = ctxEntries ? `[${ctxEntries}]` : "[global]";
       gNode.appendChild(ctxTxt);
 
-      const footer = makeSvgEl("text", {
-        x: 14,
-        y: 94,
-        fill: "#64748b",
-        "font-size": 10,
+      const confTxt = makeSvgEl("text", {
+        x: NODE_W - 12,
+        y: 98,
+        fill: "#94a3b8",
+        "font-size": 10.5,
+        "text-anchor": "end",
         "font-family": "ui-monospace, Consolas, monospace",
       });
-      footer.textContent = `${shortDate(mem.valid_from)} -> ${shortDate(mem.valid_to)} | c=${Number(mem.confidence).toFixed(2)}`;
-      gNode.appendChild(footer);
+      confTxt.textContent = `conf ${Number(mem.confidence).toFixed(2)}`;
+      gNode.appendChild(confTxt);
 
       gNode.addEventListener("click", (evt) => {
         evt.stopPropagation();
@@ -689,7 +844,6 @@
         renderInspector();
       });
 
-      // Enable dragging on node via d3.drag
       d3.select(gNode).call(
         d3
           .drag()
@@ -730,21 +884,32 @@
 
   function fitGraphView() {
     if (!window.d3 || !state.zoomBehavior) return;
+    const viewEl = el("view-graph");
+    if (viewEl && viewEl.classList.contains("hidden")) return;
     const svgEl = el("graph-svg");
     const viewport = el("graph-viewport");
-    if (!viewport) return;
+    if (!svgEl || !viewport) return;
     const bbox = viewport.getBBox();
     if (!bbox.width || !bbox.height) return;
     const rect = svgEl.getBoundingClientRect();
-    const pad = 48;
+    const viewW = rect.width > 20 ? rect.width : svgEl.clientWidth || 760;
+    const viewH = rect.height > 20 ? rect.height : svgEl.clientHeight || 480;
+    const pad = 44;
     const scale = Math.min(
-      1.2,
-      Math.max(0.35, Math.min((rect.width - pad * 2) / bbox.width, (rect.height - pad * 2) / bbox.height))
+      1.15,
+      Math.max(0.32, Math.min((viewW - pad * 2) / bbox.width, (viewH - pad * 2) / bbox.height))
     );
-    const tx = rect.width / 2 - (bbox.x + bbox.width / 2) * scale;
-    const ty = rect.height / 2 - (bbox.y + bbox.height / 2) * scale;
+    const tx = viewW / 2 - (bbox.x + bbox.width / 2) * scale;
+    const ty = viewH / 2 - (bbox.y + bbox.height / 2) * scale;
     const t = window.d3.zoomIdentity.translate(tx, ty).scale(scale);
     window.d3.select(svgEl).call(state.zoomBehavior.transform, t);
+  }
+
+  function scheduleFitGraphView() {
+    fitGraphView();
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => fitGraphView());
+    }
   }
 
   function renderTimelineDock() {
@@ -792,6 +957,9 @@
 
   async function selectAsOf(tsOrNull) {
     state.asOfSelected = tsOrNull;
+    if (el("compare-as-of")) {
+      el("compare-as-of").value = tsOrNull ? shortDate(tsOrNull) : "";
+    }
     try {
       await refreshAllData({ preserveLayout: true });
       if (state.activeTab === "compare") {
@@ -931,6 +1099,13 @@
     }
   }
 
+  function formatNoticeList(notices, isRecorded) {
+    const clean = [...new Set(notices || [])];
+    if (clean.length === 0) return "";
+    const joined = clean.join(" | ");
+    return isRecorded && !joined.includes("(recorded run)") ? `${joined} (recorded run)` : joined;
+  }
+
   function recordIngestMetadata(resp, isRecorded) {
     if (!resp || !resp.decision_event) return;
     const evId = resp.decision_event.id;
@@ -939,12 +1114,16 @@
     }
     if (resp.failover_notices && resp.failover_notices.length > 0) {
       state.failoverByEventId.set(evId, resp.failover_notices);
-      showNotice(resp.failover_notices.join(" | "));
+      showNotice(formatNoticeList(resp.failover_notices, isRecorded));
     }
   }
 
   async function ingestSingleClaim(payload) {
     hideError();
+    if (!payload || !String(payload.text || "").trim()) {
+      showError("Please enter a statement to ingest.");
+      return;
+    }
     setBusy(true);
     try {
       const resp = await apiFetch("/ingest", {
@@ -959,11 +1138,47 @@
       }
       await refreshAllData({ preserveLayout: true });
       await refreshHealth();
+      scheduleFitGraphView();
+      if (state.activeTab === "compare") {
+        await runCompare();
+      }
     } catch (err) {
       showError(err.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  function updatePresetButtonStyles() {
+    const map = [
+      ["btn-preset-current-prod", "current-prod"],
+      ["btn-preset-before-2026", "before-2026"],
+      ["btn-preset-sandbox", "sandbox"],
+    ];
+    for (const [id, key] of map) {
+      const btn = el(id);
+      if (btn) btn.classList.toggle("active", state.activeComparePreset === key);
+    }
+  }
+
+  async function applyComparePreset(presetKey) {
+    state.activeComparePreset = presetKey;
+    updatePresetButtonStyles();
+    el("compare-query").value = "api_service python_version";
+    if (presetKey === "before-2026") {
+      el("compare-mode").value = "as_of";
+      el("compare-as-of").value = "2025-12-31";
+      el("compare-context").value = "env=prod";
+    } else if (presetKey === "sandbox") {
+      el("compare-mode").value = "current";
+      el("compare-as-of").value = "";
+      el("compare-context").value = "env=sandbox";
+    } else {
+      el("compare-mode").value = "current";
+      el("compare-as-of").value = "";
+      el("compare-context").value = "env=prod";
+    }
+    await runCompare();
   }
 
   async function runDemoSeed({ useRecorded }) {
@@ -1006,9 +1221,10 @@
         }
       }
       if (resp.recorded_run) {
-        showNotice("Loaded recorded live LLM demo run (`recorded run`). Free-text ingest remains live.");
+        const extra = allNotices.length > 0 ? ` — ${formatNoticeList(allNotices, true)}` : "";
+        showNotice(`Loaded cached demo replay (recorded run). Free-text ingest remains live.${extra}`);
       } else if (allNotices.length > 0) {
-        showNotice([...new Set(allNotices)].join(" | "));
+        showNotice(formatNoticeList(allNotices, false));
       } else if (resp.mode_label.includes("rule_fallback")) {
         showNotice("No live LLM provider answered; demo ran on deterministic rule_fallback.");
       }
@@ -1023,7 +1239,16 @@
 
       await refreshAllData({ preserveLayout: false });
       await refreshHealth();
-      fitGraphView();
+      scheduleFitGraphView();
+
+      // Auto-run Compare tab contrast against the seeded/replayed demo data
+      el("compare-query").value = "api_service python_version";
+      el("compare-mode").value = "current";
+      el("compare-as-of").value = "";
+      el("compare-context").value = "env=prod";
+      state.activeComparePreset = "current-prod";
+      updatePresetButtonStyles();
+      await runCompare();
     } catch (err) {
       showError(err.message);
     } finally {
@@ -1052,13 +1277,38 @@
       state.selectedNodeId = null;
       el("demo-mode-badge").classList.add("hidden");
       el("incoming-stage").classList.add("hidden");
+      el("compare-summary").textContent =
+        "Namespace reset. Seed or ingest memories to compare MemoryMesh vs append-only storage.";
       await refreshAllData({ preserveLayout: false });
       await refreshHealth();
+      if (state.activeTab === "compare") {
+        await runCompare();
+      }
     } catch (err) {
       showError(err.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  function classifyNaiveEntry(rawText, mmRawSet) {
+    if (mmRawSet.has(rawText)) {
+      return { cls: "badge badge-active", label: "VALID MATCH" };
+    }
+    const matchNode = (state.graph.nodes || []).find((n) => n.raw_text === rawText);
+    if (matchNode && (matchNode.status === "superseded" || matchNode.status === "modified")) {
+      return { cls: "badge badge-superseded", label: matchNode.status.toUpperCase() };
+    }
+    const matchReject = (state.decisions || []).find(
+      (d) => d.input_text === rawText && d.decision === "REJECT"
+    );
+    if (matchReject) {
+      return { cls: "badge badge-reject", label: "REJECTED RUMOR" };
+    }
+    if (matchNode) {
+      return { cls: "badge badge-modify", label: "OTHER CONTEXT / TIME" };
+    }
+    return { cls: "badge badge-warn", label: "UNRESOLVED APPEND" };
   }
 
   async function runCompare() {
@@ -1077,9 +1327,11 @@
       return;
     }
 
+    const customAsOf = el("compare-as-of") ? el("compare-as-of").value.trim() : "";
+    const effectiveAsOf = customAsOf || state.asOfSelected || "";
     const asOfPart =
-      mode === "as_of" && state.asOfSelected
-        ? `&as_of=${encodeURIComponent(state.asOfSelected)}`
+      mode === "as_of" && effectiveAsOf
+        ? `&as_of=${encodeURIComponent(effectiveAsOf)}`
         : "";
     const url = `/compare/naive?query=${encodeURIComponent(query)}&namespace=${encodeURIComponent(
       state.namespace
@@ -1096,11 +1348,39 @@
 
       const mmItems = data.memorymesh_results || [];
       const naiveItems = data.naive_results || [];
-      el("compare-mm-count").textContent = `${mmItems.length} hits`;
-      el("compare-naive-count").textContent = `${naiveItems.length} hits`;
+      el("compare-mm-count").textContent = `${mmItems.length} valid`;
+      el("compare-naive-count").textContent = `${naiveItems.length} appended`;
+
+      const mmRawSet = new Set(mmItems.map((it) => it.memory.raw_text));
+      let filteredSuperseded = 0;
+      let filteredRejected = 0;
+      let filteredOther = 0;
+      for (const nItem of naiveItems) {
+        if (mmRawSet.has(nItem.raw_text)) continue;
+        const kind = classifyNaiveEntry(nItem.raw_text, mmRawSet).label;
+        if (kind === "SUPERSEDED" || kind === "MODIFIED") filteredSuperseded += 1;
+        else if (kind === "REJECTED RUMOR") filteredRejected += 1;
+        else filteredOther += 1;
+      }
+      const totalFiltered = Math.max(0, naiveItems.length - mmItems.length);
+      const summaryEl = el("compare-summary");
+      if (naiveItems.length === 0 && mmItems.length === 0) {
+        summaryEl.textContent =
+          "No matching entries in this namespace yet. Click Seed / Replay All to populate the contrast.";
+      } else {
+        const parts = [];
+        if (filteredSuperseded > 0) parts.push(`${filteredSuperseded} superseded`);
+        if (filteredRejected > 0) parts.push(`${filteredRejected} rejected rumor`);
+        if (filteredOther > 0) parts.push(`${filteredOther} other context/time`);
+        const reasonDetail = parts.length > 0 ? parts.join(", ") : `${totalFiltered} stale/noise`;
+        summaryEl.textContent =
+          `Summary: MemoryMesh returns ${mmItems.length} valid ${mmItems.length === 1 ? "memory" : "memories"} ` +
+          `(${mode}${effectiveAsOf && mode === "as_of" ? ` @ ${effectiveAsOf}` : ""}) and filters out ${reasonDetail}, ` +
+          `whereas append-only returns all ${naiveItems.length} entries including superseded history and low-trust rumor text.`;
+      }
 
       if (mmItems.length === 0) {
-        mmList.appendChild(makeEl("p", "helper-text", "No matching memories under selected mode/context."));
+        mmList.appendChild(makeEl("p", "helper-text", "No valid memories match the selected mode and context."));
       } else {
         for (const item of mmItems) {
           const m = item.memory;
@@ -1128,7 +1408,8 @@
         for (const item of naiveItems) {
           const card = makeEl("div", "compare-card");
           const top = makeEl("div", "decision-card-top");
-          top.appendChild(makeEl("span", "badge badge-warn", "UNRESOLVED APPEND"));
+          const tagInfo = classifyNaiveEntry(item.raw_text, mmRawSet);
+          top.appendChild(makeEl("span", tagInfo.cls, tagInfo.label));
           top.appendChild(makeEl("span", "mono-id muted", shortDate(item.ingested_at)));
           card.appendChild(top);
           card.appendChild(makeEl("p", "decision-card-claim", item.raw_text));
@@ -1173,6 +1454,8 @@
     el("tab-compare").setAttribute("aria-pressed", String(!isGraph));
     if (!isGraph) {
       runCompare();
+    } else {
+      scheduleFitGraphView();
     }
   }
 
@@ -1215,6 +1498,11 @@
 
     el("ingest-form").addEventListener("submit", async (evt) => {
       evt.preventDefault();
+      const textVal = el("ingest-text").value.trim();
+      if (!textVal) {
+        showError("Please enter a statement to ingest.");
+        return;
+      }
       let ctxTags = {};
       try {
         ctxTags = parseContextTagsInput(el("ingest-context").value);
@@ -1224,7 +1512,7 @@
       }
       const validFromRaw = el("ingest-valid-from").value.trim();
       await ingestSingleClaim({
-        text: el("ingest-text").value.trim(),
+        text: textVal,
         source: {
           name: el("ingest-source-name").value.trim() || "user_input",
           source_type: el("ingest-source-type").value,
@@ -1250,11 +1538,12 @@
     el("btn-relayout").addEventListener("click", () => {
       state.manualPositions.clear();
       renderGraph();
-      fitGraphView();
+      scheduleFitGraphView();
     });
     el("toggle-show-history").addEventListener("change", () => {
       state.showHistory = el("toggle-show-history").checked;
       renderGraph();
+      scheduleFitGraphView();
     });
 
     el("btn-tt-live").addEventListener("click", () => selectAsOf(null));
@@ -1264,16 +1553,24 @@
       if (cps[idx]) selectAsOf(cps[idx]);
     });
 
+    el("btn-preset-current-prod").addEventListener("click", () => applyComparePreset("current-prod"));
+    el("btn-preset-before-2026").addEventListener("click", () => applyComparePreset("before-2026"));
+    el("btn-preset-sandbox").addEventListener("click", () => applyComparePreset("sandbox"));
+
     el("compare-form").addEventListener("submit", (evt) => {
       evt.preventDefault();
+      state.activeComparePreset = "";
+      updatePresetButtonStyles();
       runCompare();
     });
   }
 
   document.addEventListener("DOMContentLoaded", async () => {
     renderStepButtons();
+    updatePresetButtonStyles();
     wireEvents();
     await refreshHealth();
     await refreshAllData({ preserveLayout: false });
+    scheduleFitGraphView();
   });
 })();

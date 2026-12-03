@@ -687,12 +687,104 @@ def test_static_frontend_assets_and_plain_text_ui_contracts(tmp_path: Path) -> N
             assert "./vendor/dagre.min.js" in index_html
             assert "tt-slider" in index_html
             assert "compare-naive-title" in index_html
+            assert "api_service python_version" in index_html
+            assert "btn-preset-current-prod" in index_html
+            assert "btn-preset-before-2026" in index_html
+            assert "btn-preset-sandbox" in index_html
+            assert "compare-summary" in index_html
 
             app_js = client.get("/app.js").text
             assert "innerHTML" not in app_js
             assert "outerHTML" not in app_js
             assert "insertAdjacentHTML" not in app_js
+            assert "document.write" not in app_js
             assert "textContent" in app_js
             assert "recorded run" in app_js
+            assert "(recorded run)" in app_js
             assert "rule_fallback" in app_js
             assert "prompt=${ev.prompt_version}" in app_js
+            assert "timeline order" in app_js
+            assert "mm-node-headline" in app_js
+            assert "scheduleFitGraphView" in app_js
+            assert "6000" in app_js
+
+            styles_css = client.get("/styles.css").text
+            assert "mm-node-headline" in styles_css
+            assert "font-size: 17px" in styles_css
+
+
+@pytest.mark.parametrize("endpoint", ["/ingest", "/query", "/demo/seed", "/demo/reset"])
+@pytest.mark.parametrize("bad_body", [b"", b"   ", b"not-json", b"[1, 2]"])
+def test_empty_and_invalid_json_post_bodies_return_clean_400(
+    tmp_path: Path, endpoint: str, bad_body: bytes
+) -> None:
+    """Empty or non-JSON-object POST bodies return 400 bad_request."""
+    settings = _make_settings(tmp_path, enable_demo=True, with_providers=False)
+    with MemoryStore(tmp_path / "empty_body.db") as store:
+        app = create_app(settings=settings, store=store)
+        with TestClient(app) as client:
+            res = client.post(
+                endpoint,
+                content=bad_body,
+                headers={"Content-Type": "application/json"},
+            )
+            assert res.status_code == 400
+            err = res.json()["error"]
+            assert err["code"] == "bad_request"
+            assert "Expecting value" not in err["message"]
+            assert "JSON object" in err["message"]
+
+
+def test_xss_payload_in_claim_renders_only_as_plain_text(tmp_path: Path) -> None:
+    """XSS string `<img src=x onerror=alert(1)>` persists as data and UI uses textContent only."""
+    xss = "<img src=x onerror=alert(1)>"
+    settings = _make_settings(tmp_path, enable_demo=True, with_providers=False)
+    frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
+    with MemoryStore(tmp_path / "xss.db") as store:
+        app = create_app(settings=settings, store=store, frontend_dir=frontend_dir)
+        with TestClient(app) as client:
+            ing = client.post(
+                "/ingest",
+                json={
+                    "text": f"api_service uses {xss} in production.",
+                    "namespace": "demo_xss",
+                    "context_tags": {"env": "prod"},
+                    "mirror_naive": True,
+                },
+            )
+            assert ing.status_code == 200
+            ing_body = ing.json()
+            assert ing_body["memory"] is not None
+            assert xss in ing_body["memory"]["raw_text"]
+            assert xss in ing_body["memory"]["object_value"]
+
+            graph = client.get("/graph", params={"namespace": "demo_xss"})
+            assert graph.headers["content-type"].startswith("application/json")
+            assert any(xss in n["object_value"] for n in graph.json()["nodes"])
+
+            decs = client.get("/decisions", params={"namespace": "demo_xss"})
+            assert any(xss in d["input_text"] for d in decs.json()["decisions"])
+
+            cmp_resp = client.get(
+                "/compare/naive",
+                params={"query": "api_service", "namespace": "demo_xss"},
+            )
+            cmp_data = cmp_resp.json()
+            assert any(xss in m["memory"]["raw_text"] for m in cmp_data["memorymesh_results"])
+            assert any(xss in n["raw_text"] for n in cmp_data["naive_results"])
+
+            app_js = client.get("/app.js").text
+            for sink in (
+                "innerHTML",
+                "outerHTML",
+                "insertAdjacentHTML",
+                "createContextualFragment",
+                "document.write",
+            ):
+                assert sink not in app_js
+            # Every UI rendering surface assigns text exclusively via textContent
+            assert 'el("incoming-claim-text").textContent = ev.input_text' in app_js
+            assert "headlineEl.textContent = headlineLines[0] || rawObj" in app_js
+            assert (
+                "if (text !== undefined && text !== null) node.textContent = String(text)" in app_js
+            )

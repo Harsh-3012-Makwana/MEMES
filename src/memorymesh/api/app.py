@@ -53,6 +53,7 @@ logger = logging.getLogger("memorymesh.api")
 _NAMESPACE_PATTERN = r"^[a-zA-Z0-9_-]{1,64}$"
 _REQUEST_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _DEFAULT_FRONTEND_DIR = Path(__file__).resolve().parents[3] / "frontend"
+_JSON_POST_PATHS = frozenset({"/ingest", "/query", "/demo/seed", "/demo/reset"})
 
 
 class _PayloadTooLargeError(Exception):
@@ -212,8 +213,85 @@ class RequestGuardsMiddleware:
                     raise _PayloadTooLargeError()
             return message
 
+        active_receive = guarded_receive
+        if scope.get("method") == "POST" and scope.get("path") in _JSON_POST_PATHS:
+            chunks: list[bytes] = []
+            try:
+                while True:
+                    msg = await guarded_receive()
+                    if msg["type"] == "http.request":
+                        chunk = msg.get("body", b"")
+                        if chunk:
+                            chunks.append(chunk)
+                        if not msg.get("more_body", False):
+                            break
+                    elif msg["type"] == "http.disconnect":
+                        break
+            except _PayloadTooLargeError:
+                resp = JSONResponse(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    content=_error_payload(
+                        code="payload_too_large",
+                        message=f"Request body exceeds limit of {self.max_bytes} bytes.",
+                        request_id=request_id,
+                    ),
+                )
+                await resp(scope, receive, send_with_headers)
+                return
+
+            raw_body = b"".join(chunks)
+            if not raw_body.strip():
+                resp = JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content=_error_payload(
+                        code="bad_request",
+                        message="Empty request body; expected a JSON object.",
+                        request_id=request_id,
+                    ),
+                )
+                await resp(scope, receive, send_with_headers)
+                return
+
+            try:
+                decoded = raw_body.decode("utf-8")
+                parsed_json = json.loads(decoded)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                resp = JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content=_error_payload(
+                        code="bad_request",
+                        message="Invalid JSON request body; expected a JSON object.",
+                        request_id=request_id,
+                    ),
+                )
+                await resp(scope, receive, send_with_headers)
+                return
+
+            if not isinstance(parsed_json, dict):
+                resp = JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content=_error_payload(
+                        code="bad_request",
+                        message="Request JSON body must be a JSON object.",
+                        request_id=request_id,
+                    ),
+                )
+                await resp(scope, receive, send_with_headers)
+                return
+
+            sent_cached = False
+
+            async def replay_receive() -> Message:
+                nonlocal sent_cached
+                if not sent_cached:
+                    sent_cached = True
+                    return {"type": "http.request", "body": raw_body, "more_body": False}
+                return {"type": "http.disconnect"}
+
+            active_receive = replay_receive
+
         try:
-            await self.app(scope, guarded_receive, send_with_headers)
+            await self.app(scope, active_receive, send_with_headers)
         except _PayloadTooLargeError:
             if not response_started:
                 resp = JSONResponse(
@@ -374,11 +452,14 @@ def create_app(
         request: Request,
         exc: ValueError,
     ) -> JSONResponse:
+        msg = (
+            "Invalid or empty JSON payload." if isinstance(exc, json.JSONDecodeError) else str(exc)
+        )
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content=_error_payload(
                 code="bad_request",
-                message=str(exc),
+                message=msg,
                 request_id=_extract_request_id(request),
             ),
         )

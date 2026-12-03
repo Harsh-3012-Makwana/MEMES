@@ -143,6 +143,7 @@
               <span class="legend-item"><i class="dot dot-active"></i>active</span>
               <span class="legend-item"><i class="dot dot-superseded"></i>superseded</span>
               <span class="legend-item"><i class="dot dot-modified"></i>modified</span>
+              <span class="legend-item"><i class="line-timeline"></i>timeline order</span>
               <span class="legend-item"><i class="line-dep"></i>depends_on</span>
               <span class="legend-item"><i class="dot dot-impacted"></i>impacted</span>
             </div>
@@ -197,17 +198,28 @@
 
         <!-- View 2: Compare MemoryMesh vs Naive Append-Only -->
         <section id="view-compare" class="compare-view hidden">
+          <div class="compare-presets" role="group" aria-label="Example Compare Queries">
+            <span class="label-cap">Examples:</span>
+            <button id="btn-preset-current-prod" type="button" class="btn btn-secondary btn-xs">current prod</button>
+            <button id="btn-preset-before-2026" type="button" class="btn btn-secondary btn-xs">before 2026</button>
+            <button id="btn-preset-sandbox" type="button" class="btn btn-secondary btn-xs">sandbox</button>
+          </div>
           <form id="compare-form" class="compare-controls">
-            <input id="compare-query" type="text" value="api_service Python" placeholder="Query e.g. api_service Python" required>
+            <input id="compare-query" type="text" value="api_service python_version" placeholder="Query e.g. api_service python_version" required>
             <select id="compare-mode" aria-label="Query temporal mode">
               <option value="current">mode: current</option>
-              <option value="as_of">mode: as_of (slider)</option>
+              <option value="as_of">mode: as_of</option>
               <option value="historical">mode: historical</option>
               <option value="all">mode: all</option>
             </select>
+            <input id="compare-as-of" type="text" placeholder="as_of e.g. 2025-12-31 (or slider)" aria-label="Optional as_of date">
             <input id="compare-context" type="text" placeholder="Context tags e.g. env=prod" value="env=prod">
             <button id="btn-compare-run" type="submit" class="btn btn-primary btn-sm">Compare</button>
           </form>
+
+          <div id="compare-summary" class="compare-summary">
+            Run a comparison to contrast MemoryMesh valid results against the append-only store.
+          </div>
 
           <div class="compare-columns">
             <div class="compare-col">

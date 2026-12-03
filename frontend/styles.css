@@ -551,6 +551,13 @@ button:focus-visible {
 .dot-modified { background: var(--accent-modify); }
 .dot-impacted { background: #f59e0b; box-shadow: 0 0 6px #f59e0b; }
 
+.line-timeline {
+  width: 14px;
+  height: 0;
+  border-top: 2px solid var(--accent-primary);
+  display: inline-block;
+}
+
 .line-dep {
   width: 14px;
   height: 0;
@@ -590,6 +597,12 @@ button:focus-visible {
   stroke: #334155;
   stroke-width: 1.5;
   transition: stroke 0.15s, opacity 0.2s;
+}
+
+.mm-node-headline {
+  font-size: 17px;
+  font-weight: 700;
+  fill: #f8fafc;
 }
 
 .mm-node:hover .mm-node-card {
@@ -795,14 +808,37 @@ button:focus-visible {
   gap: 12px;
 }
 
+.compare-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.compare-presets .btn.active {
+  border-color: var(--accent-primary);
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.14);
+}
+
 .compare-controls {
   display: grid;
-  grid-template-columns: 1.4fr 0.8fr 1fr auto;
+  grid-template-columns: 1.3fr 0.75fr 0.9fr 0.85fr auto;
   gap: 8px;
   background: var(--bg-panel);
   padding: 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
+}
+
+.compare-summary {
+  background: rgba(56, 189, 248, 0.09);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #e0f2fe;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .compare-columns {
