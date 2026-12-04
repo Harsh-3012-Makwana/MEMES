@@ -2,7 +2,12 @@
 
 MemoryMesh is a conflict-aware memory engine for AI agents. Instead of blindly appending statements, it compares incoming claims against stored memories and classifies each into **REPLACE**, **MODIFY**, **COEXIST**, or **REJECT**, while tracking temporal validity intervals, source provenance, confidence, contexts, and dependencies.
 
-> **Status**: Day 3 Step 3B Interactive UI + Frozen `decide_v2` Default Prompt (`extract_v1` + `decide_v2`). See [AGENTS.md](AGENTS.md), [docs/problem-framing.md](docs/problem-framing.md), [docs/architecture.md](docs/architecture.md), [docs/experiments.md](docs/experiments.md), and reference materials in [docs/reference/MemoryMesh_Idea_and_Rules.txt](docs/reference/MemoryMesh_Idea_and_Rules.txt), [docs/reference/How_to_Use_20_Layer_Playbook_in_Antigravity.txt](docs/reference/How_to_Use_20_Layer_Playbook_in_Antigravity.txt), and [docs/reference/AI-ML-Production-Playbook_H.pdf](docs/reference/AI-ML-Production-Playbook_H.pdf).
+> **Status**: Day 3 Interactive UI + Frozen `decide_v2` Default Prompt (`extract_v1` + `decide_v2`). See [AGENTS.md](AGENTS.md), [docs/problem-framing.md](docs/problem-framing.md), [docs/architecture.md](docs/architecture.md), [docs/experiments.md](docs/experiments.md), [docs/evaluation-report.md](docs/evaluation-report.md), [docs/requirements-traceability.md](docs/requirements-traceability.md), and reference materials in [docs/reference/MemoryMesh_Idea_and_Rules.txt](docs/reference/MemoryMesh_Idea_and_Rules.txt), [docs/reference/How_to_Use_20_Layer_Playbook_in_Antigravity.txt](docs/reference/How_to_Use_20_Layer_Playbook_in_Antigravity.txt), and [docs/reference/AI-ML-Production-Playbook_H.pdf](docs/reference/AI-ML-Production-Playbook_H.pdf).
+
+> **Post-Test Additions *(added after the frozen test run — evaluated code: tag `pre-test-freeze` (`bfafdb9`), frozen report: commit `8f37a7a`; cite this change's new commit hash once committed)***:
+> - **REJECT conflict provenance**: `resolve_decision()` (`policy.py`) now records `conflicting_memory_ids` and a one-line `conflict_reason` on `decision_events` (idempotent SQLite migration in `store.py` + `schema.sql`) when a rejected claim conflicts with an active memory (same subject/predicate, non-disjoint context, differing value).
+> - **Plain-text UI `"Conflicts with"` surfacing**: Displayed on Decision Cards (`#/decisions`), Last Ingest Result (`#/ingest`, with `"View in graph"` jumping to the conflicting active node), and Node Inspector / Memories detail panels.
+> - **7th scripted demo step**: Added medium-trust (`0.50`) claim `"api_service's python_version is Python 3.10 in production."` after the Python 3.12 replace (Steps 1–6 unchanged).
 
 ## Setup (Windows / Cross-Platform via `uv`)
 

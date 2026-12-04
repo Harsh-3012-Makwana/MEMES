@@ -157,9 +157,9 @@
               <!-- Empty Canvas State -->
               <div id="empty-canvas-state" class="empty-canvas">
                 <h3>No memories in this namespace yet</h3>
-                <p>Click <strong>Run 6-Step Conflict Demo</strong>, jump to <strong>Ingest</strong> for custom statements, or test Step 1 immediately.</p>
+                <p>Click <strong>Run 7-Step Conflict Demo</strong>, jump to <strong>Ingest</strong> for custom statements, or test Step 1 immediately.</p>
                 <div class="empty-actions">
-                  <button id="btn-empty-seed" type="button" class="btn btn-primary btn-sm">Run 6-Step Conflict Demo</button>
+                  <button id="btn-empty-seed" type="button" class="btn btn-primary btn-sm">Run 7-Step Conflict Demo</button>
                   <button id="btn-empty-step1" type="button" class="btn btn-secondary btn-sm">Start with Step 1</button>
                 </div>
               </div>
@@ -204,7 +204,7 @@
           <div class="page-header">
             <div>
               <h2>Ingest &amp; Conflict Demo</h2>
-              <p class="helper-text">Run the scripted 6-step conflicting timeline or submit free-text statements into the active namespace.</p>
+              <p class="helper-text">Run the scripted 7-step conflicting timeline or submit free-text statements into the active namespace.</p>
             </div>
             <span id="demo-mode-badge" class="badge badge-muted hidden"></span>
           </div>
@@ -213,14 +213,14 @@
             <section class="panel glass-card">
               <div class="panel-section">
                 <div class="section-head">
-                  <h2>6-Step Conflict Demo</h2>
+                  <h2>7-Step Conflict Demo</h2>
                 </div>
                 <div class="demo-bulk-actions">
                   <button id="btn-demo-seed" type="button" class="btn btn-primary btn-sm">Seed / Replay All</button>
                   <button id="btn-demo-live" type="button" class="btn btn-secondary btn-sm">Run Live Fresh</button>
                   <button id="btn-demo-reset" type="button" class="btn btn-danger btn-sm">Reset</button>
                 </div>
-                <p class="helper-text">Run all 6 steps at once via <code>/demo/seed</code>, or step one-by-one below via live <code>/ingest</code>:</p>
+                <p class="helper-text">Run all 7 steps at once via <code>/demo/seed</code>, or step one-by-one below via live <code>/ingest</code>:</p>
                 <div id="demo-step-list" class="demo-step-list"></div>
               </div>
             </section>
@@ -297,6 +297,7 @@
                     </div>
                     <p id="last-result-claim" class="decision-card-claim"></p>
                     <p id="last-result-reason" class="decision-card-reason"></p>
+                    <p id="last-result-conflict" class="conflict-line hidden"></p>
                     <div id="last-result-meta" class="provenance-row"></div>
                     <div id="last-result-failover" class="last-result-failover"></div>
                   </div>

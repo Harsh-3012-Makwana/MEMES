@@ -104,7 +104,9 @@ class _DemoLlmAdapter:
                     "object_value": "Python 3.10",
                     "normalized_claim": "api_service uses Python 3.10 in production",
                     "context_tags": {"env": "prod"},
-                    "valid_from_text": "2025-01-15",
+                    "valid_from_text": (
+                        "2025-01-15" if "January 2025" in extract_claim else "2026-10-01"
+                    ),
                     "valid_to_text": None,
                     "date_precision": "exact",
                     "depends_on_subjects": list[str](),
@@ -237,6 +239,22 @@ class _DemoLlmAdapter:
                 "confidence": 0.90,
                 "is_novel": False,
                 "proposed_valid_from": "2024-02-01",
+                "dependency_targets": list[str](),
+            }
+        elif "Python 3.10" in claim_text:
+            py312 = [
+                str(c["id"])
+                for c in candidates
+                if "3.12" in str(c.get("object", "")) and c.get("status") == "active"
+            ]
+            decision_payload = {
+                "decision": "REPLACE",
+                "target_memory_ids": py312[:1],
+                "relation_type": "SUPERSEDES",
+                "reason": "Medium-trust claim asserts Python 3.10 in prod.",
+                "confidence": 0.80,
+                "is_novel": False,
+                "proposed_valid_from": "2026-10-01",
                 "dependency_targets": list[str](),
             }
         else:
@@ -397,6 +415,15 @@ def test_demo_6_step_live_record_replay_and_always_live_ingest(tmp_path: Path) -
             assert steps[6]["decision_event"]["decision"] == "COEXIST"
             assert steps[6]["memory"]["status"] == "superseded"
             assert steps[6]["memory"]["valid_to"] == "2025-01-15T00:00:00Z"
+            assert steps[7]["decision_event"]["decision"] == "REJECT"
+            assert steps[7]["memory"] is None
+            assert (
+                steps[7]["decision_event"]["validation_status"] == "policy_rejected_trust_override"
+            )
+            step3_id = steps[3]["memory"]["id"]
+            assert steps[7]["decision_event"]["conflicting_memory_ids"] == [step3_id]
+            assert steps[7]["decision_event"]["conflict_reason"] is not None
+            assert "Python 3.12" in steps[7]["decision_event"]["conflict_reason"]
 
             graph = client.get("/graph", params={"namespace": "demo_v1"}).json()
             assert len(graph["impacted_memory_ids"]) == 1
@@ -432,7 +459,12 @@ def test_demo_6_step_live_record_replay_and_always_live_ingest(tmp_path: Path) -
             assert mems_active["count"] == 3
 
             decs = client.get("/decisions", params={"namespace": "demo_v1"}).json()
-            assert decs["count"] == 6
+            assert decs["count"] == 7
+            step7_id = steps[7]["decision_event"]["id"]
+            step7_decs = [d for d in decs["decisions"] if d["id"] == step7_id]
+            assert len(step7_decs) == 1
+            assert step7_decs[0]["conflicting_memory_ids"] == [steps[3]["memory"]["id"]]
+            assert "Python 3.12" in (step7_decs[0]["conflict_reason"] or "")
 
             cmp = client.get(
                 "/compare/naive",
@@ -482,6 +514,12 @@ def test_demo_6_step_live_record_replay_and_always_live_ingest(tmp_path: Path) -
 
             rep_graph = client_replay.get("/graph", params={"namespace": "demo_replay"}).json()
             assert len(rep_graph["impacted_memory_ids"]) == 1
+            rep_steps = {s["step"]: s["response"] for s in rep_body["steps"]}
+            assert rep_steps[7]["decision_event"]["decision"] == "REJECT"
+            assert rep_steps[7]["decision_event"]["conflicting_memory_ids"] == [
+                rep_steps[3]["memory"]["id"]
+            ]
+            assert "Python 3.12" in (rep_steps[7]["decision_event"]["conflict_reason"] or "")
 
             # Free-text /ingest must ALWAYS run live (triggers gemini failover -> groq).
             live_ingest = client_replay.post(
@@ -692,6 +730,7 @@ def test_static_frontend_assets_and_plain_text_ui_contracts(tmp_path: Path) -> N
             assert "btn-preset-before-2026" in index_html
             assert "btn-preset-sandbox" in index_html
             assert "compare-summary" in index_html
+            assert "last-result-conflict" in index_html
 
             app_js = client.get("/app.js").text
             assert "innerHTML" not in app_js
@@ -707,10 +746,15 @@ def test_static_frontend_assets_and_plain_text_ui_contracts(tmp_path: Path) -> N
             assert "mm-node-headline" in app_js
             assert "scheduleFitGraphView" in app_js
             assert "6000" in app_js
+            assert "Conflicts with:" in app_js
+            assert "conflicting_memory_ids" in app_js
+            assert "conflict_reason" in app_js
+            assert "formatConflictLine" in app_js
 
             styles_css = client.get("/styles.css").text
             assert "mm-node-headline" in styles_css
             assert "font-size: 17px" in styles_css
+            assert ".conflict-line" in styles_css
 
 
 @pytest.mark.parametrize("endpoint", ["/ingest", "/query", "/demo/seed", "/demo/reset"])

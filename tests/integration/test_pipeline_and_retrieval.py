@@ -298,3 +298,151 @@ def test_fake_decider_unlisted_candidate_id_rejected_end_to_end(tmp_path: Path) 
         assert original is not None
         assert original.status == "active"
         assert original.valid_to is None
+
+
+class _FakeDirectRejectDecider:
+    """Test decider directly proposing REJECT against retrieved active candidates."""
+
+    def decide_with_meta(
+        self,
+        *,
+        raw_text: str,
+        claim: ExtractedClaim,
+        source: SourceInput,
+        candidates: list[MemoryRecord],
+    ) -> DecisionOutput:
+        del raw_text, claim, source
+        return DecisionOutput(
+            proposal=ConflictDecisionProposal(
+                decision="REJECT",
+                target_memory_ids=[candidates[0].id] if candidates else [],
+                relation_type=None,
+                reason="Decider rejected conflicting medium-trust claim.",
+                confidence=0.91,
+                is_novel=False,
+            ),
+            engine="llm",
+            provider="fake_llm",
+            model_version="fake-1",
+            prompt_version="decide_v2",
+            token_usage={"input_tokens": 12, "output_tokens": 6},
+        )
+
+
+class _FakeReplaceActiveDecider:
+    """Test decider proposing REPLACE against active prod candidate."""
+
+    def decide_with_meta(
+        self,
+        *,
+        raw_text: str,
+        claim: ExtractedClaim,
+        source: SourceInput,
+        candidates: list[MemoryRecord],
+    ) -> DecisionOutput:
+        del raw_text, claim, source
+        prod_active = [
+            c.id for c in candidates if c.status == "active" and c.context_tags.get("env") == "prod"
+        ]
+        return DecisionOutput(
+            proposal=ConflictDecisionProposal(
+                decision="REPLACE",
+                target_memory_ids=prod_active[:1],
+                relation_type="SUPERSEDES",
+                reason="Proposes replacing active prod runtime.",
+                confidence=0.9,
+                is_novel=False,
+            ),
+            engine="llm",
+            provider="fake_llm",
+            model_version="fake-1",
+            prompt_version="decide_v2",
+            token_usage={"input_tokens": 12, "output_tokens": 6},
+        )
+
+
+def test_reject_conflict_records_on_real_sqlite(tmp_path: Path) -> None:
+    """Real SQLite pipeline records active conflicts on REJECT only when conflicting."""
+    with MemoryStore(tmp_path / "reject_conflict.db") as store:
+        seed_pipe = MemoryPipeline(store)
+        prod = seed_pipe.ingest_text(
+            "api_service's python_version is Python 3.12 in production.",
+            namespace="conf_ns",
+            source=SourceInput(
+                name="release_engineering_changelog",
+                source_type="official_doc",
+                trust_score=0.96,
+            ),
+            valid_from="2026-06-01",
+            context_tags={"env": "prod"},
+        )
+        sandbox = seed_pipe.ingest_text(
+            "api_service's python_version is Python 3.13 in sandbox.",
+            namespace="conf_ns",
+            source=SourceInput(name="dev_notes", source_type="user_direct", trust_score=0.85),
+            valid_from="2026-07-01",
+            context_tags={"env": "sandbox"},
+        )
+        assert prod.memory is not None
+        assert sandbox.memory is not None
+
+        # 1. Medium-trust source (0.50) rejected via policy_rejected_trust_override
+        trust_pipe = MemoryPipeline(store, decider=_FakeReplaceActiveDecider())
+        res_override = trust_pipe.ingest_text(
+            "api_service's python_version is Python 3.10 in production.",
+            namespace="conf_ns",
+            source=SourceInput(
+                name="stale_status_note",
+                source_type="assistant_inferred",
+                trust_score=0.50,
+            ),
+            valid_from="2026-10-01",
+            context_tags={"env": "prod"},
+        )
+        assert res_override.decision_event.decision == "REJECT"
+        assert res_override.decision_event.validation_status == "policy_rejected_trust_override"
+        assert res_override.memory is None
+        assert res_override.decision_event.conflicting_memory_ids == [prod.memory.id]
+        assert sandbox.memory.id not in res_override.decision_event.conflicting_memory_ids
+        assert res_override.decision_event.conflict_reason is not None
+        assert "\n" not in res_override.decision_event.conflict_reason
+        assert "Python 3.12" in res_override.decision_event.conflict_reason
+
+        # 2. Direct decider REJECT also captures the active conflict
+        direct_pipe = MemoryPipeline(store, decider=_FakeDirectRejectDecider())
+        res_direct = direct_pipe.ingest_text(
+            "api_service's python_version is Python 3.10 in production.",
+            namespace="conf_ns",
+            source=SourceInput(
+                name="stale_status_note",
+                source_type="assistant_inferred",
+                trust_score=0.50,
+            ),
+            valid_from="2026-10-02",
+            context_tags={"env": "prod"},
+        )
+        assert res_direct.decision_event.decision == "REJECT"
+        assert res_direct.decision_event.conflicting_memory_ids == [prod.memory.id]
+        assert res_direct.decision_event.conflict_reason is not None
+        assert "\n" not in res_direct.decision_event.conflict_reason
+
+        # 3. Duplicate same-value REJECT must NOT record a conflict
+        dup_res = seed_pipe.ingest_text(
+            "api_service's python_version is Python 3.12 in production.",
+            namespace="conf_ns",
+            source=SourceInput(
+                name="release_engineering_changelog",
+                source_type="official_doc",
+                trust_score=0.96,
+            ),
+            valid_from="2026-10-03",
+            context_tags={"env": "prod"},
+        )
+        assert dup_res.decision_event.decision == "REJECT"
+        assert dup_res.decision_event.conflicting_memory_ids == []
+        assert dup_res.decision_event.conflict_reason is None
+
+        stored = {d.id: d for d in store.list_decisions(namespace="conf_ns")}
+        assert stored[res_override.decision_event.id].conflicting_memory_ids == [prod.memory.id]
+        assert stored[res_direct.decision_event.id].conflicting_memory_ids == [prod.memory.id]
+        assert stored[dup_res.decision_event.id].conflicting_memory_ids == []

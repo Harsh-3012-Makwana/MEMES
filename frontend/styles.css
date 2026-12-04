@@ -1589,6 +1589,17 @@ input[type="checkbox"] {
   font-size: 11px;
 }
 
+.conflict-line {
+  background: rgba(244, 77, 109, 0.12);
+  border: 1px solid rgba(244, 77, 109, 0.36);
+  color: var(--crimson-ink);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 11.5px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .edge-link-btn {
   background: var(--surface-input);
   border: 1px solid var(--glass-border);

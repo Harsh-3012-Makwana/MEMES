@@ -1,4 +1,4 @@
-"""Scripted 6-step conflict-aware demo workflow with optional verified LLM-run replay."""
+"""Scripted 7-step conflict-aware demo workflow with optional verified LLM-run replay."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from memorymesh.schemas import (
 
 @dataclass(frozen=True)
 class DemoStepSpec:
-    """Single scripted step in the 6-step MemoryMesh conflict showcase."""
+    """Single scripted step in the 7-step MemoryMesh conflict showcase."""
 
     step: int
     title: str
@@ -36,7 +36,7 @@ class DemoStepSpec:
 
 
 def build_demo_script(namespace: str) -> list[DemoStepSpec]:
-    """Return the 6-step deterministic conflict timeline for `namespace`."""
+    """Return the 7-step deterministic conflict timeline for `namespace`."""
     return [
         DemoStepSpec(
             step=1,
@@ -140,6 +140,22 @@ def build_demo_script(namespace: str) -> list[DemoStepSpec]:
                 ),
             ),
         ),
+        DemoStepSpec(
+            step=7,
+            title="Medium-trust conflict defense (REJECT + conflict record)",
+            ingested_at="2026-10-01T10:00:00Z",
+            request=IngestRequest(
+                text="api_service's python_version is Python 3.10 in production.",
+                namespace=namespace,
+                valid_from="2026-10-01T00:00:00Z",
+                context_tags={"env": "prod"},
+                source=SourceInput(
+                    name="stale_status_note",
+                    source_type="assistant_inferred",
+                    trust_score=0.50,
+                ),
+            ),
+        ),
     ]
 
 
@@ -168,7 +184,7 @@ class RecordedDemoStepPayload(BaseModel):
 
 
 class RecordedDemoRun(BaseModel):
-    """Complete verified 6-step live-LLM demo recording."""
+    """Complete verified 7-step live-LLM demo recording."""
 
     version: str = "demo_v1"
     steps: list[RecordedDemoStepPayload]
@@ -299,13 +315,16 @@ def validate_demo_namespace(namespace: str) -> None:
         raise ValueError("Demo operations are restricted to namespaces starting with 'demo'.")
 
 
-def _all_steps_passed_live_llm(results: list[DemoSeedStepResult]) -> bool:
+def _all_steps_passed_live_llm(
+    results: list[DemoSeedStepResult],
+    captured_payloads: list[RecordedDemoStepPayload] | None = None,
+) -> bool:
     """Verify every demo invariant passed cleanly using live LLM calls (no rule fallback)."""
-    if len(results) != 6:
+    if len(results) != 7:
         return False
 
     by_step = {r.step: r.response for r in results}
-    decisions = {s: by_step[s].decision_event.decision for s in range(1, 7)}
+    decisions = {s: by_step[s].decision_event.decision for s in range(1, 8)}
     if (
         decisions[1] != "COEXIST"
         or decisions[2] != "COEXIST"
@@ -313,6 +332,7 @@ def _all_steps_passed_live_llm(results: list[DemoSeedStepResult]) -> bool:
         or decisions[4] != "COEXIST"
         or decisions[5] != "REJECT"
         or decisions[6] != "COEXIST"
+        or decisions[7] != "REJECT"
     ):
         return False
 
@@ -328,11 +348,20 @@ def _all_steps_passed_live_llm(results: list[DemoSeedStepResult]) -> bool:
             and not (step_idx == 6 and resp.decision_event.decision_engine == "policy_guard")
         ):
             return False
+        if step_idx == 7 and resp.decision_event.provider == "none":
+            return False
+
+    if captured_payloads is not None:
+        payload_by_step = {p.step: p for p in captured_payloads}
+        step7_payload = payload_by_step.get(7)
+        if step7_payload is None or step7_payload.extraction_engine != "llm":
+            return False
 
     step1_mem = by_step[1].memory
     step2_mem = by_step[2].memory
+    step3_mem = by_step[3].memory
     step6_mem = by_step[6].memory
-    if step1_mem is None or step2_mem is None or step6_mem is None:
+    if step1_mem is None or step2_mem is None or step3_mem is None or step6_mem is None:
         return False
 
     has_dep_edge = any(
@@ -342,7 +371,15 @@ def _all_steps_passed_live_llm(results: list[DemoSeedStepResult]) -> bool:
     step6_historical_ok = (
         step6_mem.status == "superseded" and step6_mem.valid_to == step1_mem.valid_from
     )
-    return has_dep_edge and step2_mem.id in impacted_ids and step6_historical_ok
+    step7_event = by_step[7].decision_event
+    step7_conflict_ok = (
+        by_step[7].memory is None
+        and step3_mem.id in step7_event.conflicting_memory_ids
+        and bool(step7_event.conflict_reason)
+    )
+    return (
+        has_dep_edge and step2_mem.id in impacted_ids and step6_historical_ok and step7_conflict_ok
+    )
 
 
 def _replay_recorded_demo(
@@ -399,7 +436,7 @@ def seed_demo_scenario(
     reset: bool = True,
     recorded_path: Path | None = None,
 ) -> DemoSeedResponse:
-    """Seed the 6-step demo via recorded live LLM run or fresh LLMGateway execution."""
+    """Seed the 7-step demo via recorded live LLM run or fresh LLMGateway execution."""
     validate_demo_namespace(namespace)
     cache_file = recorded_path or (Path(settings.MEMORYMESH_RUNS_DIR) / "demo_recorded.json")
 
@@ -409,7 +446,7 @@ def seed_demo_scenario(
     if use_recorded and cache_file.exists():
         try:
             recorded = RecordedDemoRun.model_validate_json(cache_file.read_text(encoding="utf-8"))
-            if len(recorded.steps) == 6:
+            if len(recorded.steps) == 7:
                 return _replay_recorded_demo(
                     store=store,
                     settings=settings,
@@ -477,7 +514,7 @@ def seed_demo_scenario(
         )
         step_results.append(DemoSeedStepResult(step=spec.step, title=spec.title, response=resp))
 
-    if _all_steps_passed_live_llm(step_results):
+    if _all_steps_passed_live_llm(step_results, captured_payloads):
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         cache_file.write_text(
             RecordedDemoRun(steps=captured_payloads).model_dump_json(indent=2),

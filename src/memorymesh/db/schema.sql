@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS decision_events (
     decision TEXT NOT NULL CHECK (decision IN ('REPLACE', 'MODIFY', 'COEXIST', 'REJECT')),
     resulting_memory_id TEXT,
     reason TEXT NOT NULL,
+    conflicting_memory_ids_json TEXT NOT NULL DEFAULT '[]',
+    conflict_reason TEXT,
     decision_engine TEXT NOT NULL,
     provider TEXT NOT NULL,
     model_version TEXT NOT NULL,

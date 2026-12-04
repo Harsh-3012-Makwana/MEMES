@@ -135,6 +135,8 @@ class DecisionEventRecord(BaseModel):
     decision: DecisionType
     resulting_memory_id: str | None = None
     reason: str
+    conflicting_memory_ids: list[str] = Field(default_factory=list)
+    conflict_reason: str | None = None
     decision_engine: DecisionEngineType
     provider: str
     model_version: str
@@ -262,7 +264,7 @@ class DecisionsListResponse(BaseModel):
 
 
 class DemoSeedRequest(BaseModel):
-    """Request to seed or replay the 6-step scripted conflict scenario."""
+    """Request to seed or replay the 7-step scripted conflict scenario."""
 
     namespace: str = Field(default="demo", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     use_recorded: bool = True
@@ -276,7 +278,7 @@ class DemoResetRequest(BaseModel):
 
 
 class DemoSeedStepResult(BaseModel):
-    """Outcome of a single step in the 6-step conflict demo."""
+    """Outcome of a single step in the 7-step conflict demo."""
 
     step: int
     title: str

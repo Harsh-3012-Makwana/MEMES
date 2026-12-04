@@ -84,6 +84,17 @@ class MemoryStore:
         self._conn.execute("PRAGMA foreign_keys = ON;")
         schema_sql = _SCHEMA_PATH.read_text(encoding="utf-8")
         self._conn.executescript(schema_sql)
+        cols = {
+            str(row["name"])
+            for row in self._conn.execute("PRAGMA table_info(decision_events)").fetchall()
+        }
+        if "conflicting_memory_ids_json" not in cols:
+            self._conn.execute(
+                "ALTER TABLE decision_events "
+                "ADD COLUMN conflicting_memory_ids_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "conflict_reason" not in cols:
+            self._conn.execute("ALTER TABLE decision_events ADD COLUMN conflict_reason TEXT")
         self._conn.execute("PRAGMA foreign_keys = ON;")
 
     def close(self) -> None:
@@ -175,6 +186,12 @@ class MemoryStore:
                 str(row["resulting_memory_id"]) if row["resulting_memory_id"] is not None else None
             ),
             reason=str(row["reason"]),
+            conflicting_memory_ids=cast(
+                list[str], json.loads(str(row["conflicting_memory_ids_json"] or "[]"))
+            ),
+            conflict_reason=(
+                str(row["conflict_reason"]) if row["conflict_reason"] is not None else None
+            ),
             decision_engine=row["decision_engine"],
             provider=str(row["provider"]),
             model_version=str(row["model_version"]),
@@ -487,9 +504,10 @@ class MemoryStore:
                 INSERT INTO decision_events (
                     id, namespace, input_text, source_id, candidate_ids_json,
                     is_novel, decision, resulting_memory_id, reason,
+                    conflicting_memory_ids_json, conflict_reason,
                     decision_engine, provider, model_version, prompt_version,
                     latency_ms, token_usage_json, validation_status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     decision_event.id,
@@ -501,6 +519,8 @@ class MemoryStore:
                     decision_event.decision,
                     decision_event.resulting_memory_id,
                     decision_event.reason,
+                    json.dumps(decision_event.conflicting_memory_ids),
+                    decision_event.conflict_reason,
                     decision_event.decision_engine,
                     decision_event.provider,
                     decision_event.model_version,

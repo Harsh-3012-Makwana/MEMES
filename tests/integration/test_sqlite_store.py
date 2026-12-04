@@ -363,3 +363,121 @@ def test_current_mode_orders_newest_active_memory_first(tmp_path: Path) -> None:
 
         res = store.query_memories(namespace="demo", query_text="Gateway node", mode="current")
         assert [item.memory.id for item in res] == ["mem_newer", "mem_older"]
+
+
+def test_decision_event_conflict_record_and_legacy_db_migration(tmp_path: Path) -> None:
+    """Legacy SQLite DB without conflict columns migrates idempotently and persists conflicts."""
+    db_file = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db_file)
+    conn.executescript(
+        """
+        CREATE TABLE sources (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            source_type TEXT NOT NULL,
+            trust_score REAL NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE memories (
+            id TEXT PRIMARY KEY,
+            namespace TEXT NOT NULL DEFAULT 'default',
+            raw_text TEXT NOT NULL,
+            normalized_claim TEXT NOT NULL,
+            subject_key TEXT NOT NULL,
+            predicate_key TEXT NOT NULL,
+            object_value TEXT NOT NULL,
+            context_tags_json TEXT NOT NULL DEFAULT '{}',
+            valid_from TEXT,
+            valid_to TEXT,
+            date_precision TEXT NOT NULL DEFAULT 'missing',
+            ingested_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            source_id TEXT NOT NULL REFERENCES sources(id),
+            root_memory_id TEXT,
+            extraction_engine TEXT NOT NULL,
+            extraction_provider TEXT NOT NULL,
+            model_version TEXT NOT NULL,
+            prompt_version TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE decision_events (
+            id TEXT PRIMARY KEY,
+            namespace TEXT NOT NULL DEFAULT 'default',
+            input_text TEXT NOT NULL,
+            source_id TEXT NOT NULL REFERENCES sources(id),
+            candidate_ids_json TEXT NOT NULL DEFAULT '[]',
+            is_novel INTEGER NOT NULL,
+            decision TEXT NOT NULL,
+            resulting_memory_id TEXT,
+            reason TEXT NOT NULL,
+            decision_engine TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model_version TEXT NOT NULL,
+            prompt_version TEXT NOT NULL,
+            latency_ms INTEGER NOT NULL DEFAULT 0,
+            token_usage_json TEXT NOT NULL DEFAULT '{}',
+            validation_status TEXT NOT NULL DEFAULT 'valid',
+            created_at TEXT NOT NULL
+        );
+        INSERT INTO sources VALUES (
+            'src_old', 'doc', 'official_doc', 0.95, '{}', '2025-01-01T00:00:00Z'
+        );
+        INSERT INTO decision_events VALUES (
+            'evt_old', 'demo', 'old claim', 'src_old', '[]', 1, 'COEXIST', NULL,
+            'legacy event', 'rule_baseline', 'none', 'rule-v1', 'none', 1, '{}', 'valid',
+            '2025-01-01T00:00:00Z'
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    with MemoryStore(db_file) as store:
+        # Idempotent second init leaves migrated columns intact
+        store._init_schema()
+        legacy_events = store.list_decisions(namespace="demo")
+        assert len(legacy_events) == 1
+        assert legacy_events[0].conflicting_memory_ids == []
+        assert legacy_events[0].conflict_reason is None
+
+        evt = DecisionEventRecord(
+            id="evt_conflict",
+            namespace="demo",
+            input_text="api_service's python_version is Python 3.10 in production.",
+            source_id="src_old",
+            candidate_ids=["mem_active_312"],
+            is_novel=False,
+            decision="REJECT",
+            resulting_memory_id=None,
+            reason="Blocked by trust floor override.",
+            conflicting_memory_ids=["mem_active_312"],
+            conflict_reason=(
+                "Active api_service.python_version is Python 3.12 (env=prod); "
+                "rejected claim proposed Python 3.10."
+            ),
+            decision_engine="policy_guard",
+            provider="groq",
+            model_version="openai/gpt-oss-120b",
+            prompt_version="decide_v2",
+            latency_ms=42,
+            token_usage={},
+            validation_status="policy_rejected_trust_override",
+            created_at="2026-10-01T10:00:00Z",
+        )
+        store.apply_decision_transaction(
+            namespace="demo",
+            new_memory=None,
+            updates=[],
+            edges=[],
+            decision_event=evt,
+        )
+
+    with MemoryStore(db_file) as reopened:
+        decisions = reopened.list_decisions(namespace="demo")
+        assert decisions[0].id == "evt_conflict"
+        assert decisions[0].conflicting_memory_ids == ["mem_active_312"]
+        assert decisions[0].conflict_reason is not None
+        assert "Python 3.12" in decisions[0].conflict_reason

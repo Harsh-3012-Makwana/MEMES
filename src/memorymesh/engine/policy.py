@@ -18,6 +18,7 @@ from memorymesh.normalize import (
     compare_timestamps,
     compute_confidence,
     context_relation,
+    normalize_claim_text,
     normalize_context_tags,
     parse_timestamp,
 )
@@ -299,6 +300,55 @@ def _resolve_deterministic_dependency_ids(
     return resolved
 
 
+def _format_context_summary(context_tags: dict[str, str]) -> str:
+    if not context_tags:
+        return "global"
+    return ", ".join(f"{k}={v}" for k, v in sorted(context_tags.items()))
+
+
+def _find_reject_conflicts(
+    *,
+    claim: ExtractedClaim,
+    explicit_context: dict[str, str] | None,
+    candidates: list[MemoryRecord],
+) -> tuple[list[str], str | None]:
+    """Identify active candidates conflicting with a rejected incoming claim."""
+    incoming_subj = canonical_key(claim.subject)
+    incoming_pred = canonical_key(claim.predicate)
+    incoming_val = normalize_claim_text(claim.object_value)
+    merged_ctx = normalize_context_tags({**claim.context_tags, **(explicit_context or {})})
+
+    conflicts = [
+        cand
+        for cand in candidates
+        if cand.status == "active"
+        and cand.subject_key == incoming_subj
+        and cand.predicate_key == incoming_pred
+        and context_relation(cand.context_tags, merged_ctx) != "disjoint"
+        and normalize_claim_text(cand.object_value) != incoming_val
+    ]
+    if not conflicts:
+        return [], None
+
+    conflict_ids = [cand.id for cand in conflicts]
+    incoming_obj = " ".join(claim.object_value.split())
+    if len(conflicts) == 1:
+        m = conflicts[0]
+        m_obj = " ".join(m.object_value.split())
+        ctx_text = _format_context_summary(m.context_tags)
+        reason = (
+            f"Active {m.subject_key}.{m.predicate_key} is {m_obj} "
+            f"({ctx_text}); rejected claim proposed {incoming_obj}."
+        )
+    else:
+        summaries = ", ".join(f"{m.id} ({' '.join(m.object_value.split())})" for m in conflicts)
+        reason = (
+            f"Active {incoming_subj}.{incoming_pred} conflicts: "
+            f"{summaries}; rejected claim proposed {incoming_obj}."
+        )
+    return conflict_ids, " ".join(reason.split())
+
+
 def resolve_decision(
     *,
     namespace: str,
@@ -329,7 +379,17 @@ def resolve_decision(
     candidate_ids = [c.id for c in candidates]
     is_novel = len(candidates) == 0
 
-    def _reject(reason_text: str, status_tag: str) -> ResolvedTransaction:
+    def _reject(
+        reason_text: str,
+        status_tag: str,
+        *,
+        engine_used: DecisionEngineType = "policy_guard",
+    ) -> ResolvedTransaction:
+        conflict_ids, conflict_reason = _find_reject_conflicts(
+            claim=claim,
+            explicit_context=explicit_context,
+            candidates=candidates,
+        )
         event = DecisionEventRecord(
             id=_new_id("evt"),
             namespace=namespace,
@@ -340,7 +400,9 @@ def resolve_decision(
             decision="REJECT",
             resulting_memory_id=None,
             reason=reason_text,
-            decision_engine="policy_guard",
+            conflicting_memory_ids=conflict_ids,
+            conflict_reason=conflict_reason,
+            decision_engine=engine_used,
             provider=decision_provider,
             model_version=decision_model,
             prompt_version=decision_prompt,
@@ -362,26 +424,7 @@ def resolve_decision(
         )
 
     if proposal.decision == "REJECT":
-        event = DecisionEventRecord(
-            id=_new_id("evt"),
-            namespace=namespace,
-            input_text=raw_text,
-            source_id=source_id,
-            candidate_ids=candidate_ids,
-            is_novel=is_novel,
-            decision="REJECT",
-            resulting_memory_id=None,
-            reason=proposal.reason,
-            decision_engine=decision_engine,
-            provider=decision_provider,
-            model_version=decision_model,
-            prompt_version=decision_prompt,
-            latency_ms=latency_ms,
-            token_usage=token_usage or {},
-            validation_status=validation_status,
-            created_at=ingested_at,
-        )
-        return ResolvedTransaction(new_memory=None, updates=[], edges=[], decision_event=event)
+        return _reject(proposal.reason, validation_status, engine_used=decision_engine)
 
     target_memories = [candidate_map[tid] for tid in proposal.target_memory_ids]
     merged_ctx = normalize_context_tags({**claim.context_tags, **(explicit_context or {})})

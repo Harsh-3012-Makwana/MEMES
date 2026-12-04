@@ -76,6 +76,18 @@
         mirror_naive: true,
       },
     },
+    {
+      step: 7,
+      title: "Medium-Trust Conflict",
+      preview: "REJECT (trust 0.50)",
+      payload: {
+        text: "api_service's python_version is Python 3.10 in production.",
+        valid_from: "2026-10-01T00:00:00Z",
+        context_tags: { env: "prod" },
+        source: { name: "stale_status_note", source_type: "assistant_inferred", trust_score: 0.5 },
+        mirror_naive: true,
+      },
+    },
   ];
 
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -356,6 +368,16 @@
   }
 
   /* ── Shared Last Ingest Result & Floating Graph Card ── */
+  function formatConflictLine(ev) {
+    if (!ev) return "";
+    const ids = Array.isArray(ev.conflicting_memory_ids) ? ev.conflicting_memory_ids : [];
+    const reason = (ev.conflict_reason || "").trim();
+    if (ids.length === 0 && !reason) return "";
+    const idPart = ids.join(", ");
+    if (idPart && reason) return `Conflicts with: ${idPart} — ${reason}`;
+    return `Conflicts with: ${idPart || reason}`;
+  }
+
   function renderLastIngestResult() {
     const emptyEl = el("last-result-empty");
     const bodyEl = el("last-result-body");
@@ -367,6 +389,11 @@
       emptyEl.classList.remove("hidden");
       bodyEl.classList.add("hidden");
       viewBtn.classList.add("hidden");
+      const conflictEl = el("last-result-conflict");
+      if (conflictEl) {
+        conflictEl.textContent = "";
+        conflictEl.classList.add("hidden");
+      }
       return;
     }
 
@@ -397,6 +424,13 @@
     el("last-result-claim").textContent = ev.input_text;
     el("last-result-reason").textContent = ev.reason;
 
+    const conflictEl = el("last-result-conflict");
+    if (conflictEl) {
+      const conflictText = formatConflictLine(ev);
+      conflictEl.textContent = conflictText;
+      conflictEl.classList.toggle("hidden", !conflictText);
+    }
+
     const meta = el("last-result-meta");
     clearNode(meta);
     const isAi = ev.decision_engine === "llm";
@@ -415,6 +449,7 @@
     const targetId =
       (resp.memory && resp.memory.id) ||
       (resp.affected_memories && resp.affected_memories[0] && resp.affected_memories[0].id) ||
+      (Array.isArray(ev.conflicting_memory_ids) && ev.conflicting_memory_ids[0]) ||
       null;
     viewBtn.dataset.targetId = targetId || "";
     viewBtn.classList.toggle("hidden", !targetId);
@@ -1237,6 +1272,21 @@
         bodyEl.appendChild(btn);
       }
     }
+
+    const rejectedConflicts = (state.decisions || []).filter(
+      (ev) =>
+        ev.decision === "REJECT" &&
+        Array.isArray(ev.conflicting_memory_ids) &&
+        ev.conflicting_memory_ids.includes(mem.id)
+    );
+    if (rejectedConflicts.length > 0) {
+      bodyEl.appendChild(makeEl("div", "kv-label", `Rejected Conflicts (${rejectedConflicts.length})`));
+      for (const ev of rejectedConflicts) {
+        const detail = ev.conflict_reason || ev.reason || "";
+        const line = `Conflicts with: rejected claim "${ev.input_text}" (${shortDate(ev.created_at)}) — ${detail}`;
+        bodyEl.appendChild(makeEl("div", "conflict-line", line));
+      }
+    }
   }
 
   function renderInspector() {
@@ -1356,6 +1406,11 @@
 
       card.appendChild(makeEl("p", "decision-card-claim", ev.input_text));
       card.appendChild(makeEl("p", "decision-card-reason", ev.reason));
+
+      const conflictText = formatConflictLine(ev);
+      if (conflictText) {
+        card.appendChild(makeEl("p", "conflict-line", conflictText));
+      }
 
       const prov = makeEl("div", "provenance-row");
       prov.appendChild(

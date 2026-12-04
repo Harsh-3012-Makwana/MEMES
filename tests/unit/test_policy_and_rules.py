@@ -171,3 +171,86 @@ def test_rule_extractor_handles_inline_dates_contexts_and_ambiguous_dates() -> N
     c2 = extractor.extract("Recently, Server A used Python 3.11.")
     assert c2.valid_from_text == "recently"
     assert c2.date_precision == "missing"
+
+
+def test_policy_reject_paths_record_active_conflicts_and_ignore_disjoint_or_same() -> None:
+    """REJECT paths record active same-attribute, non-disjoint, differing-value conflicts."""
+    extractor = RuleExtractor()
+    claim = extractor.extract("Server A's python_version is Python 3.10 in prod.")
+    prod_active = _sample_candidate(
+        mem_id="mem_prod_active",
+        valid_from="2026-06-01T00:00:00Z",
+        context_tags={"env": "prod"},
+    )
+    sandbox_active = _sample_candidate(
+        mem_id="mem_sandbox_active",
+        valid_from="2026-07-01T00:00:00Z",
+        context_tags={"env": "sandbox"},
+    )
+    prod_superseded = _sample_candidate(
+        mem_id="mem_prod_superseded",
+        valid_from="2025-01-01T00:00:00Z",
+        context_tags={"env": "prod"},
+    ).model_copy(update={"status": "superseded"})
+
+    proposal_reject = ConflictDecisionProposal(
+        decision="REJECT",
+        target_memory_ids=["mem_prod_active"],
+        relation_type=None,
+        reason="Low/medium-trust conflict rejected.",
+        confidence=0.88,
+        is_novel=False,
+    )
+    resolved = resolve_decision(
+        namespace="default",
+        raw_text="Server A's python_version is Python 3.10 in prod.",
+        claim=claim,
+        source=SourceInput(name="note", source_type="assistant_inferred", trust_score=0.50),
+        source_id="src_note",
+        candidates=[prod_active, sandbox_active, prod_superseded],
+        candidate_source_trusts={"mem_prod_active": 0.96},
+        proposal=proposal_reject,
+        explicit_valid_from="2026-10-01T00:00:00Z",
+        explicit_context={"env": "prod"},
+        ingested_at="2026-12-01T10:05:00Z",
+        extraction_engine="rule_baseline",
+        extraction_provider="none",
+        extraction_model="rule-v1",
+        extraction_prompt="none",
+        decision_engine="llm",
+        decision_provider="fake_provider",
+        decision_model="fake-model",
+        decision_prompt="decide_v2",
+        latency_ms=5,
+    )
+    assert resolved.decision_event.decision == "REJECT"
+    assert resolved.decision_event.conflicting_memory_ids == ["mem_prod_active"]
+    assert resolved.decision_event.conflict_reason is not None
+    assert "\n" not in resolved.decision_event.conflict_reason
+    assert "Python 3.12" in resolved.decision_event.conflict_reason
+
+    same_val_claim = extractor.extract("Server A's python_version is Python 3.12 in prod.")
+    dup_resolved = resolve_decision(
+        namespace="default",
+        raw_text="Server A's python_version is Python 3.12 in prod.",
+        claim=same_val_claim,
+        source=SourceInput(name="note", source_type="official_doc", trust_score=0.95),
+        source_id="src_note",
+        candidates=[prod_active],
+        candidate_source_trusts={"mem_prod_active": 0.96},
+        proposal=proposal_reject,
+        explicit_valid_from=None,
+        explicit_context={"env": "prod"},
+        ingested_at="2026-12-01T10:06:00Z",
+        extraction_engine="rule_baseline",
+        extraction_provider="none",
+        extraction_model="rule-v1",
+        extraction_prompt="none",
+        decision_engine="rule_baseline",
+        decision_provider="none",
+        decision_model="rule-v1",
+        decision_prompt="none",
+        latency_ms=1,
+    )
+    assert dup_resolved.decision_event.conflicting_memory_ids == []
+    assert dup_resolved.decision_event.conflict_reason is None
