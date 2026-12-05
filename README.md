@@ -4,6 +4,41 @@
 
 Long-lived AI agents and team knowledge bases break when new facts silently pile up on top of old ones. Append-only memory returns outdated and current versions together on query, while naive last-write-wins destroys history, flattens separate environments into one slot, and lets low-trust rumors or prompt injections overwrite verified truths. MemoryMesh evaluates every incoming claim against related stored facts and maintains bitemporal intervals (`valid_from`, `valid_to`), source provenance, context isolation, and dependency warnings in a single transactional database.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" valign="top">
+      <img src="screenshots/graph.png" alt="Conflict Graph and Time-Travel View" width="400" /><br />
+      Nodes are memories, edges are relationships. Superseded versions are greyed out, the active production truth is highlighted, and a timeline slider shows what was valid at any point in time.
+    </td>
+    <td align="center" valign="top">
+      <img src="screenshots/ingest.png" alt="Ingest and Conflict Demo View" width="400" /><br />
+      Replay a scripted 7-step conflicting timeline or submit your own statement with source, trust score, valid_from and context tags.
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <img src="screenshots/decisions.png" alt="Decision Cards Audit Log View" width="400" /><br />
+      Audit log of every conflict decision (replace, coexist, reject) with reasoning, engine, model, prompt version, latency and tokens.
+    </td>
+    <td align="center" valign="top">
+      <img src="screenshots/memories.png" alt="Memories Catalog View" width="400" /><br />
+      Searchable catalog of all stored memories with status, validity window, context, source, trust and confidence.
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <img src="screenshots/compare.png" alt="Conflict-Aware vs Append-Only Comparison View" width="400" /><br />
+      MemoryMesh returns only the 2 valid memories for a query, while an append-only store returns all 7, including stale and rumor entries.
+    </td>
+    <td align="center" valign="top">
+      <img src="screenshots/results.png" alt="Evaluation Results and Requirements Audit View" width="400" /><br />
+      Frozen 20-case benchmark comparing baselines against LLM engines; Gemini reaches 19/20 with Macro-F1 0.9365.
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## Before vs. After (4-Step Example)
