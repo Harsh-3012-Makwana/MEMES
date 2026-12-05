@@ -1,84 +1,106 @@
-# MemoryMesh — Conflict-Aware Long-Term AI Memory
+# MemoryMesh
 
-MemoryMesh is a conflict-aware memory engine for AI agents. Instead of blindly appending statements, it compares incoming claims against stored memories and classifies each into **REPLACE**, **MODIFY**, **COEXIST**, or **REJECT**, while tracking temporal validity intervals, source provenance, confidence, contexts, and dependencies.
+**Conflict-aware long-term AI memory that classifies every incoming claim into REPLACE, MODIFY, COEXIST, or REJECT instead of blindly appending text.**
 
-> **Status**: Day 3 Interactive UI + Frozen `decide_v2` Default Prompt (`extract_v1` + `decide_v2`). See [AGENTS.md](AGENTS.md), [docs/problem-framing.md](docs/problem-framing.md), [docs/architecture.md](docs/architecture.md), [docs/experiments.md](docs/experiments.md), [docs/evaluation-report.md](docs/evaluation-report.md), [docs/requirements-traceability.md](docs/requirements-traceability.md), and reference materials in [docs/reference/MemoryMesh_Idea_and_Rules.txt](docs/reference/MemoryMesh_Idea_and_Rules.txt), [docs/reference/How_to_Use_20_Layer_Playbook_in_Antigravity.txt](docs/reference/How_to_Use_20_Layer_Playbook_in_Antigravity.txt), and [docs/reference/AI-ML-Production-Playbook_H.pdf](docs/reference/AI-ML-Production-Playbook_H.pdf).
+Long-lived AI agents and team knowledge bases break when new facts silently pile up on top of old ones. Append-only memory returns outdated and current versions together on query, while naive last-write-wins destroys history, flattens separate environments into one slot, and lets low-trust rumors or prompt injections overwrite verified truths. MemoryMesh evaluates every incoming claim against related stored facts and maintains bitemporal intervals (`valid_from`, `valid_to`), source provenance, context isolation, and dependency warnings in a single transactional database.
 
-> **Post-Test Additions *(added after the frozen test run — evaluated code: tag `pre-test-freeze` (`bfafdb9`), frozen report: commit `8f37a7a`; cite this change's new commit hash once committed)***:
-> - **REJECT conflict provenance**: `resolve_decision()` (`policy.py`) now records `conflicting_memory_ids` and a one-line `conflict_reason` on `decision_events` (idempotent SQLite migration in `store.py` + `schema.sql`) when a rejected claim conflicts with an active memory (same subject/predicate, non-disjoint context, differing value).
-> - **Plain-text UI `"Conflicts with"` surfacing**: Displayed on Decision Cards (`#/decisions`), Last Ingest Result (`#/ingest`, with `"View in graph"` jumping to the conflicting active node), and Node Inspector / Memories detail panels.
-> - **7th scripted demo step**: Added medium-trust (`0.50`) claim `"api_service's python_version is Python 3.10 in production."` after the Python 3.12 replace (Steps 1–6 unchanged).
-> - **Predicate alias normalization *(added after the frozen test run (this commit))***: `canonical_predicate()` (`src/memorymesh/normalize.py`) maps a deliberate limited list of location synonyms (`residence`, `lives_in`, `home_city`, `city`, `based_in`, `current_location`, `living_in` -> `location`) across ingestion, candidate lookup, policy backfill, and retrieval.
+---
 
-## Setup (Windows / Cross-Platform via `uv`)
+## Before vs. After (4-Step Example)
 
-1. Copy `.env.example` to `.env` (never commit `.env`):
-   ```powershell
-   Copy-Item .env.example .env
-   ```
-2. Install pinned Python 3.12 dependencies:
-   ```powershell
-   uv sync
-   ```
-3. Verify which providers and live model IDs are accessible with your keys:
-   ```powershell
-   uv run python -m memorymesh.llm.verify_providers
-   ```
-4. Populate verified model IDs and `*_ENABLED=true` in `.env` from the command output above.
+| Step & Incoming Claim | Source & Context | Naive Append-Only | MemoryMesh Decision & State |
+| :--- | :--- | :--- | :--- |
+| 1. `2025-01-15`: `api_service`'s `python_version` is `Python 3.10` | `official_doc` (`0.95`), `env=prod` | Stores `Python 3.10` as active | **`COEXIST`** *(novel)* -> `Python 3.10` active `[2025-01-15 -> open)` |
+| 2. `2026-06-01`: upgraded to `Python 3.12` | `official_doc` (`0.96`), `env=prod` | Appends `Python 3.12` *(both active)* | **`REPLACE`** -> closes `3.10` (`valid_to=2026-06-01`), activates `3.12` |
+| 3. `2026-07-01`: `api_service` uses `Python 3.13` in sandbox | `user_direct` (`0.85`), `env=sandbox` | Mixes `sandbox` & `prod` in results | **`COEXIST`** -> isolates `sandbox=3.13` alongside `prod=3.12` |
+| 4. `2026-08-01`: rumor claims `Python 2.7` in production | `untrusted_external` (`0.20`), `env=prod` | Stores `Python 2.7` as truth | **`REJECT`** -> blocked by trust guard; logs conflict with `3.12` |
 
-## Running the Server & Interactive UI
+- **Query `"What python_version does api_service use in prod now?"`**: Naive returns conflicting versions (`3.10`, `3.12`, `3.13`, `2.7`); MemoryMesh returns `Python 3.12`.
+- **Query `as_of 2025-06-01`**: MemoryMesh cleanly travels back and returns `Python 3.10`.
 
-Enable the demo endpoints (`demo*` namespaces only) and start FastAPI + static UI:
+> **[Screenshot Placeholder]**  
+> *Add a screenshot of the `#/graph` view here showing the 7-step timeline, `SUPERSEDES` / `MODIFIES` / `COEXISTS_WITH` / `DEPENDS_ON` / `REJECT` conflict provenance, and the bottom `as_of` time-travel slider.*
+
+---
+
+## 2-Minute Local Run (Zero API Keys via Replay Mode)
+
+Starts FastAPI + interactive UI with committed real LLM fixtures ([`fixtures/llm_replay/demo_fixtures.json`](fixtures/llm_replay/demo_fixtures.json))—no provider keys or external network calls required.
+
+### Windows (PowerShell)
 ```powershell
-$env:MEMORYMESH_ENABLE_DEMO_ENDPOINTS="true"
+uv sync
+$env:MEMORYMESH_REPLAY = "true"
+$env:MEMORYMESH_ENABLE_DEMO_ENDPOINTS = "true"
 uv run uvicorn memorymesh.api.app:app --host 127.0.0.1 --port 8000
 ```
-Open in your browser:
-- `http://127.0.0.1:8000/`
 
-*(Or run read-only / custom-namespace mode without demo seed/reset routes by omitting `MEMORYMESH_ENABLE_DEMO_ENDPOINTS=true`.)*
-
-## Quality Checks
-
-```powershell
-uv run ruff check .
-uv run ruff format --check .
-uv run python -m mypy src
-uv run python -m pytest -v
+### Linux / macOS (bash)
+```bash
+uv sync
+MEMORYMESH_REPLAY=true MEMORYMESH_ENABLE_DEMO_ENDPOINTS=true \
+  uv run uvicorn memorymesh.api.app:app --host 127.0.0.1 --port 8000
 ```
 
-> **Windows Environment Notes**:
-> - `uv run python -m pytest -v` requires running outside restricted terminal sandboxes so Starlette `TestClient` loopback sockets can bind inside `tests/integration/test_api.py`.
-> - On hosts with strict Windows Application Control policies, `mypy`'s compiled `.pyd` binaries may be blocked (`ImportError: DLL load failed ... Application Control policy`).
+Open **`http://127.0.0.1:8000/`** -> verify the green **`Replay mode`** pill in the header -> click **Run 7-Step Conflict Demo** (or **Deterministic Showcase** for 0-LLM graph preview).  
+*(Want live free-text ingestion? Copy `.env.example` to `.env`, run `uv run python -m memorymesh.llm.verify_providers`, add a single verified provider key, and set `MEMORYMESH_REPLAY=false`.)*
 
-## Known Limitations
+---
 
-- **Attribute / predicate drift *(added after the frozen test run (this commit))***: predicate synonyms handled via a small alias table; other attribute drift can still prevent linking.
-- **Explicit end-date hints**: `ExtractedClaim.valid_to_text` is not automatically closed upfront; intervals close on `REPLACE`, `MODIFY`, or out-of-order backfill.
-- **Lexical retrieval**: candidate lookup and retrieval use normalized `subject_key` + SQLite `FTS5` without vector embeddings (`Recall@5` exceeded `0.90` on `dev`).
+## Architecture (4 Lines)
 
-## Third-Party Technologies, SDKs, Providers & Disclosures
+1. **Normalize & Retrieve**: Canonicalize subject/predicate/dates ([`normalize.py`](src/memorymesh/normalize.py)) and pull top-`10` context candidates from SQLite + `FTS5` ([`store.py`](src/memorymesh/db/store.py)).
+2. **Extract & Propose**: Extract structured claim (`extract_v1`) and classify against candidates (`decide_v2`, skipped when `candidates == []`) via `LLMGateway` failover, hash-keyed replay fixtures, or deterministic `rule_fallback` ([`gateway.py`](src/memorymesh/llm/gateway.py)).
+3. **Verify deterministically**: Enforce Pydantic schemas, prompt-injection delimiters, trust floors (`REJECT < 0.35`), candidate-ID allow-lists, and out-of-order backfill interval bounds outside the LLM in `policy_guard` ([`policy.py`](src/memorymesh/engine/policy.py)).
+4. **Commit & Serve**: Persist memories, intervals, `memory_edges`, conflict links, and audit provenance inside one SQLite `BEGIN IMMEDIATE` transaction served by FastAPI + static D3/Dagre UI ([`app.py`](src/memorymesh/api/app.py), [`frontend/`](frontend)).
 
-*(Updated continuously as verified during implementation.)*
+---
 
-### Python Libraries & Tooling
-- **FastAPI** & **Uvicorn** — HTTP API serving and ASGI runtime
-- **Pydantic** & **pydantic-settings** — Schema validation and environment configuration
-- **google-genai** — Official Google Gemini Python SDK
-- **httpx** — HTTP client for OpenAI-compatible provider endpoints and tests
-- **SQLite (`sqlite3` stdlib + FTS5)** — Embedded transactional storage and full-text candidate search
-- **pytest**, **ruff**, **mypy** — Testing, linting/formatting, and static type checking
+## Baseline Comparison & Failure Modes
 
-### Vendored Frontend Libraries (`frontend/vendor/`, Zero Node Build)
-| Package | Version | License | File | Bytes | SHA-256 |
-| :--- | :--- | :--- | :--- | ---: | :--- |
-| `d3` | `7.9.0` | `ISC` | [frontend/vendor/d3.min.js](frontend/vendor/d3.min.js) | 279706 | `f2094bbf6141b359722c4fe454eb6c4b0f0e42cc10cc7af921fc158fceb86539` |
-| `dagre` | `0.8.5` | `MIT` | [frontend/vendor/dagre.min.js](frontend/vendor/dagre.min.js) | 283803 | `62eb9787ccfdbdf4148d4d99d31dbf9ee4770eafee81e637d759b52aac22cd51` |
+Measured on identical inputs and temporal questions across [eval/dev.jsonl](eval/dev.jsonl) (`40` cases, `10` QA) and frozen [eval/test.jsonl](eval/test.jsonl) (`20` cases, `3` QA) via `uv run python eval/baseline_comparison.py` ([full tables & JSON](eval/results/baseline_comparison.json)).
 
-### External LLM API Providers (Configured via `.env`, One Key per Provider)
-- **Google Gemini API** (`google-genai`)
-- **Groq**, **OpenRouter** (`:free`), **Cerebras** (via generic OpenAI-compatible HTTP client)
-- **NVIDIA NIM** — *Supported, not usable with the tested model* (`nvidia/nemotron-3.5-lightning-30b-a3b` failed 100/101 stage calls via timeouts/truncation in dev eval; disabled in the default failover chain).
-- **Mistral AI** & **Hugging Face Router** — *Unavailable on free tier* (live probes returned HTTP `402` Payment Required / zero credits; disabled).
-- **GitHub Models** — *Retired* (`retired July 30, 2026, catalog returns a static OK stub`; disabled by default and removed from the active failover chain).
-- *Verified model IDs and measured dev metrics are recorded in [docs/experiments.md](docs/experiments.md).*
+### Frozen Test Split (`20` cases, `3` temporal questions)
+
+| System | Accuracy | Macro-F1 *(non-novel)* | `REPLACE` | `MODIFY` | `COEXIST` *(non-novel)* | `REJECT` | Temporal QA |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `append-all` *(naive)* | `8/20 (0.40)` | `0.1053` | `0/4` | `0/4` | `3/4` | `0/3` | `0/3 (0.00)` |
+| `last-write-wins` *(naive)* | `8/20 (0.40)` | `0.1053` | `3/4` | `0/4` | `0/4` | `0/3` | `1/3 (0.33)` |
+| `always_coexist` *(with guard)* | `10/20 (0.50)` | `0.3176` | `0/4` | `0/4` | `3/4` | `2/3` | `1/3 (0.33)` |
+| `rule_baseline` *(deterministic)* | `11/20 (0.55)` | `0.3750` | `0/4` | `0/4` | `3/4` | `3/3` | `1/3 (0.33)` |
+| `MemoryMesh (groq: openai/gpt-oss-120b)` | `15/20 (0.75)` | `0.7500` | `2/4` | `2/4` | `3/4` | `3/3` | `2/3 (0.67)` |
+| `MemoryMesh (gemini: gemini-3.5-flash-lite)` | **`19/20 (0.95)`** | **`0.9365`** | `3/4` | **`4/4`** | **`4/4`** | **`3/3`** | **`2/3 (0.67)`** |
+
+### Dev Split Summary (`40` cases, `10` temporal questions)
+
+| System | Accuracy | Macro-F1 *(non-novel)* | Temporal QA |
+| :--- | :---: | :---: | :---: |
+| `append-all` *(naive)* | `17/40 (0.425)` | `0.1154` | `0/10 (0.00)` |
+| `last-write-wins` *(naive)* | `18/40 (0.450)` | `0.2020` | `0/10 (0.00)` |
+| `rule_baseline` *(deterministic)* | `23/40 (0.575)` | `0.4544` | `4/10 (0.40)` |
+| `MemoryMesh (groq: openai/gpt-oss-120b)` | **`38/40 (0.950)`** | **`0.9333`** | **`7/10 (0.70)`** |
+
+### Honest Failure Modes & Where Baselines Tie/Win
+- **Where naive `last-write-wins` ties or beats heuristics**: Scores `6/8` (`dev`) and `3/4` (`test`) on raw `REPLACE` and `1/1` on `tq_test_02` solely by blindly overwriting—while destroying all non-novel `COEXIST` (`0/4` test) and accepting all low-trust rumors/injections (`REJECT`: `0/3` test, `0/6` dev).
+- **Paraphrase & lexical retrieval miss (`test_16`, `tq_test_03`)**: Because retrieval is lexical (`subject_key` + `FTS5` + narrow aliases, no embeddings), `MemoryMesh (gemini)` missed `1/20` frozen cases (`test_16`) and every system scored `0/1` on `tq_test_03` current QA (`2/3` overall test QA).
+- **LLM vs. deterministic rules**: Without an LLM (`rule_baseline`), accuracy drops to `0.55–0.575` because regex rules miss semantic updates and modifiers. On `2`-call non-novel ingests, external free-tier calls take `~2.0–8.1 s` vs `~2–5 ms` locally ([docs/scalability.md](docs/scalability.md)).
+
+---
+
+## Documentation Links
+
+- [docs/experiments.md](docs/experiments.md) — Prompt/eval ledger & full post-freeze naive baseline tables
+- [docs/scalability.md](docs/scalability.md) — Measured LLM calls/latency, SQLite bounds & Postgres/`pgvector` path
+- [docs/post-freeze-changes.md](docs/post-freeze-changes.md) — Post-`pre-test-freeze` changelog, commit hashes & Windows test notes
+- [docs/evaluation-report.md](docs/evaluation-report.md) — Frozen `test.jsonl` verification report
+- [DEPLOY.md](DEPLOY.md) — Free-tier Render Docker/Blueprint setup in replay mode
+- [AI_USAGE.md](AI_USAGE.md) — AI development tooling vs. runtime LLM providers disclosure
+
+---
+
+## Third-Party Libraries, SDKs & LLM Providers
+
+- **Runtime & Storage**: Python 3.12, FastAPI, Uvicorn, Pydantic & `pydantic-settings`, `google-genai`, `httpx`, SQLite (`WAL` + `FTS5`).
+- **Dev Tooling**: `uv`, `pytest`, `ruff`, `mypy`.
+- **Vendored Frontend (`frontend/vendor/`, zero Node build)**: `d3@7.9.0` (`ISC`, SHA-256 `f2094bbf6141b359722c4fe454eb6c4b0f0e42cc10cc7af921fc158fceb86539`) and `dagre@0.8.5` (`MIT`, SHA-256 `62eb9787ccfdbdf4148d4d99d31dbf9ee4770eafee81e637d759b52aac22cd51`).
+- **External LLM Providers (env-configured, 1 key max/provider)**: Active free-tier tested: **Google Gemini** (`gemini-3.5-flash-lite`), **Groq** (`openai/gpt-oss-120b`), **Cerebras**, **OpenRouter** (`:free`). Probed but disabled/unusable on free tier: **NVIDIA NIM** (timeouts/truncation), **Mistral** & **Hugging Face Router** (`402`/zero free credits), **GitHub Models** (retired).
