@@ -129,7 +129,7 @@ Measured on identical inputs and temporal questions across [eval/dev.jsonl](eval
 - [docs/post-freeze-changes.md](docs/post-freeze-changes.md) — Post-`pre-test-freeze` changelog, commit hashes & Windows test notes
 - [docs/evaluation-report.md](docs/evaluation-report.md) — Frozen `test.jsonl` verification report
 - [DEPLOY.md](DEPLOY.md) — Free-tier Render Docker/Blueprint setup in replay mode
-- [AI_USAGE.md](AI_USAGE.md) — AI development tooling vs. runtime LLM providers disclosure
+- [AI_USAGE.md](AI_USAGE.md) — AI development tooling (Google Antigravity, Claude) vs. runtime LLM providers disclosure
 
 ---
 
@@ -137,5 +137,6 @@ Measured on identical inputs and temporal questions across [eval/dev.jsonl](eval
 
 - **Runtime & Storage**: Python 3.12, FastAPI, Uvicorn, Pydantic & `pydantic-settings`, `google-genai`, `httpx`, SQLite (`WAL` + `FTS5`).
 - **Dev Tooling**: `uv`, `pytest`, `ruff`, `mypy`.
+- **AI Coding Assistants Used**: **Google Antigravity** and **Claude** (Anthropic); see [AI_USAGE.md](AI_USAGE.md) for development vs. runtime separation.
 - **Vendored Frontend (`frontend/vendor/`, zero Node build)**: `d3@7.9.0` (`ISC`, SHA-256 `f2094bbf6141b359722c4fe454eb6c4b0f0e42cc10cc7af921fc158fceb86539`) and `dagre@0.8.5` (`MIT`, SHA-256 `62eb9787ccfdbdf4148d4d99d31dbf9ee4770eafee81e637d759b52aac22cd51`).
 - **External LLM Providers (env-configured, 1 key max/provider)**: Active free-tier tested: **Google Gemini** (`gemini-3.5-flash-lite`), **Groq** (`openai/gpt-oss-120b`), **Cerebras**, **OpenRouter** (`:free`). Probed but disabled/unusable on free tier: **NVIDIA NIM** (timeouts/truncation), **Mistral** & **Hugging Face Router** (`402`/zero free credits), **GitHub Models** (retired).
