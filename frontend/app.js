@@ -663,6 +663,12 @@
       hPill.textContent = `API: ${data.status} (DB: ${data.db})`;
       hPill.className = `status-pill ${data.status === "ok" ? "ok" : "err"}`;
 
+      const rPill = el("pill-replay");
+      if (rPill) {
+        rPill.textContent = "Replay mode";
+        rPill.classList.toggle("hidden", !data.replay_mode);
+      }
+
       const ready = (data.providers || []).filter((p) => p.status === "ready");
       const cooldown = (data.providers || []).filter((p) => p.status === "cooldown");
       const pPill = el("pill-provider");
@@ -672,6 +678,9 @@
       } else if (cooldown.length > 0) {
         pPill.textContent = `Cooldown: ${cooldown[0].name}`;
         pPill.className = "status-pill warn";
+      } else if (data.replay_mode) {
+        pPill.textContent = "LLM: replay fixtures";
+        pPill.className = "status-pill ok";
       } else {
         pPill.textContent = "LLM: none configured (fallback ready)";
         pPill.className = "status-pill warn";
