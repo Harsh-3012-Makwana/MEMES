@@ -1,0 +1,24 @@
+# Post-freeze Render Free Tier Blueprint
+# Defaults to MEMORYMESH_REPLAY=true (zero API keys, zero outbound LLM calls).
+services:
+  - type: web
+    name: memorymesh
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: MEMORYMESH_ENV
+        value: production
+      - key: MEMORYMESH_REPLAY
+        value: "true"
+      - key: MEMORYMESH_RECORD
+        value: "false"
+      - key: MEMORYMESH_REPLAY_FIXTURES_PATH
+        value: /app/fixtures/llm_replay/demo_fixtures.json
+      - key: MEMORYMESH_ENABLE_DEMO_ENDPOINTS
+        value: "true"
+      - key: MEMORYMESH_ENABLE_API_DOCS
+        value: "false"
+      - key: MEMORYMESH_DB_PATH
+        value: /app/data/memorymesh.db
