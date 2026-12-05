@@ -1,0 +1,194 @@
+{
+  "reproduce_command": "uv run python eval/measure_ingest_latency.py",
+  "local_sqlite_rule_measurement": {
+    "engine": "rule_baseline + policy_guard (0 LLM calls)",
+    "steps": [
+      {
+        "step": 1,
+        "scenario": "novel_fact_no_candidates",
+        "decision": "COEXIST",
+        "decision_engine": "rule_baseline",
+        "llm_http_calls": 0,
+        "wall_ms": 5.05
+      },
+      {
+        "step": 2,
+        "scenario": "dependent_fact_with_candidates",
+        "decision": "COEXIST",
+        "decision_engine": "rule_baseline",
+        "llm_http_calls": 0,
+        "wall_ms": 2.52
+      },
+      {
+        "step": 3,
+        "scenario": "replace_update_with_candidates",
+        "decision": "COEXIST",
+        "decision_engine": "rule_baseline",
+        "llm_http_calls": 0,
+        "wall_ms": 1.99
+      },
+      {
+        "step": 4,
+        "scenario": "low_trust_pre_guard_reject",
+        "decision": "REJECT",
+        "decision_engine": "policy_guard",
+        "llm_http_calls": 0,
+        "wall_ms": 1.01
+      }
+    ],
+    "ingest_p50_ms": 1.99,
+    "ingest_p95_ms": 5.05,
+    "query_p50_ms": 0.09,
+    "query_p95_ms": 0.37
+  },
+  "live_provider_measurements": [
+    {
+      "provider": "groq",
+      "steps": [
+        {
+          "step": 1,
+          "scenario": "novel_fact_no_candidates",
+          "decision": "COEXIST",
+          "extraction_engine": "llm",
+          "decision_engine": "policy_guard",
+          "decision_model": "no_candidate_fastpath",
+          "llm_http_calls": 1,
+          "call_statuses": [
+            "ok"
+          ],
+          "call_latencies_ms": [
+            1280
+          ],
+          "wall_ms": 1289.66
+        },
+        {
+          "step": 2,
+          "scenario": "dependent_fact_with_candidates",
+          "decision": "COEXIST",
+          "extraction_engine": "llm",
+          "decision_engine": "llm",
+          "decision_model": "openai/gpt-oss-120b",
+          "llm_http_calls": 2,
+          "call_statuses": [
+            "ok",
+            "ok"
+          ],
+          "call_latencies_ms": [
+            892,
+            1098
+          ],
+          "wall_ms": 2006.95
+        },
+        {
+          "step": 3,
+          "scenario": "replace_update_with_candidates",
+          "decision": "COEXIST",
+          "extraction_engine": "llm",
+          "decision_engine": "rule_fallback",
+          "decision_model": "rule-v1",
+          "llm_http_calls": 2,
+          "call_statuses": [
+            "ok",
+            "rate_limit",
+            "rule_fallback"
+          ],
+          "call_latencies_ms": [
+            1069,
+            0
+          ],
+          "wall_ms": 1339.64
+        },
+        {
+          "step": 4,
+          "scenario": "low_trust_pre_guard_reject",
+          "decision": "REJECT",
+          "extraction_engine": "policy_guard",
+          "decision_engine": "policy_guard",
+          "decision_model": "policy-v1",
+          "llm_http_calls": 0,
+          "call_statuses": [],
+          "call_latencies_ms": [],
+          "wall_ms": 3.44
+        }
+      ],
+      "llm_ingest_wall_p50_ms": 1339.64,
+      "llm_ingest_wall_p95_ms": 2006.95,
+      "single_http_call_p50_ms": 1069.0,
+      "single_http_call_p95_ms": 1280.0
+    },
+    {
+      "provider": "gemini",
+      "steps": [
+        {
+          "step": 1,
+          "scenario": "novel_fact_no_candidates",
+          "decision": "COEXIST",
+          "extraction_engine": "llm",
+          "decision_engine": "policy_guard",
+          "decision_model": "no_candidate_fastpath",
+          "llm_http_calls": 1,
+          "call_statuses": [
+            "ok"
+          ],
+          "call_latencies_ms": [
+            3921
+          ],
+          "wall_ms": 4367.01
+        },
+        {
+          "step": 2,
+          "scenario": "dependent_fact_with_candidates",
+          "decision": "COEXIST",
+          "extraction_engine": "llm",
+          "decision_engine": "llm",
+          "decision_model": "gemini-3.5-flash-lite",
+          "llm_http_calls": 2,
+          "call_statuses": [
+            "ok",
+            "ok"
+          ],
+          "call_latencies_ms": [
+            3620,
+            3993
+          ],
+          "wall_ms": 7978.4
+        },
+        {
+          "step": 3,
+          "scenario": "replace_update_with_candidates",
+          "decision": "REPLACE",
+          "extraction_engine": "llm",
+          "decision_engine": "llm",
+          "decision_model": "gemini-3.5-flash-lite",
+          "llm_http_calls": 2,
+          "call_statuses": [
+            "ok",
+            "ok"
+          ],
+          "call_latencies_ms": [
+            4035,
+            3677
+          ],
+          "wall_ms": 8080.64
+        },
+        {
+          "step": 4,
+          "scenario": "low_trust_pre_guard_reject",
+          "decision": "REJECT",
+          "extraction_engine": "policy_guard",
+          "decision_engine": "policy_guard",
+          "decision_model": "policy-v1",
+          "llm_http_calls": 0,
+          "call_statuses": [],
+          "call_latencies_ms": [],
+          "wall_ms": 3.26
+        }
+      ],
+      "llm_ingest_wall_p50_ms": 7978.4,
+      "llm_ingest_wall_p95_ms": 8080.64,
+      "single_http_call_p50_ms": 3921.0,
+      "single_http_call_p95_ms": 4035.0
+    }
+  ],
+  "skipped_providers": {}
+}
