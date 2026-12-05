@@ -96,6 +96,7 @@
 
   const state = {
     namespace: "demo",
+    theme: "vivid",
     activeRoute: "/graph",
     activeTab: "graph",
     inspectorOpen: false,
@@ -116,22 +117,62 @@
     gridRafId: 0,
     pendingGridTransform: null,
     restoreFocusNodeId: null,
+    pulseMemoryId: null,
+    pulseEdgeIds: new Set(),
+    pulseTimer: null,
     incomingTimer: null,
     noticeTimer: null,
     activeComparePreset: "current-prod",
     compareLoadedOnce: false,
     compareDirty: true,
     decisionFilters: { type: "all", engine: "all" },
+    expandedDecisionIds: new Set(),
     memoryFilters: { search: "", status: "all" },
     resultsData: null,
     resultsLoaded: false,
   };
+
+  function readSavedTheme() {
+    try {
+      const saved = window.localStorage.getItem("memorymesh-theme");
+      return saved === "calm" || saved === "vivid" ? saved : "vivid";
+    } catch (_) {
+      return "vivid";
+    }
+  }
+
+  function saveTheme(theme) {
+    try {
+      window.localStorage.setItem("memorymesh-theme", theme);
+    } catch (_) {
+      // Ignore storage access errors in restricted modes
+    }
+  }
+
+  function applyTheme(theme) {
+    const resolved = theme === "calm" ? "calm" : "vivid";
+    state.theme = resolved;
+    document.documentElement.setAttribute("data-theme", resolved);
+    const toggleBtn = el("btn-theme-toggle");
+    if (toggleBtn) {
+      toggleBtn.textContent = resolved === "vivid" ? "Theme: Vivid" : "Theme: Calm";
+      toggleBtn.setAttribute("aria-pressed", String(resolved === "vivid"));
+    }
+  }
+
+  function clearIngestPulse() {
+    clearTimeout(state.pulseTimer);
+    state.pulseTimer = null;
+    state.pulseMemoryId = null;
+    state.pulseEdgeIds.clear();
+  }
 
   function el(id) {
     return document.getElementById(id);
   }
 
   function clearNode(node) {
+    if (!node) return;
     while (node.firstChild) {
       node.removeChild(node.firstChild);
     }
@@ -327,6 +368,12 @@
     const targetRoute = VALID_ROUTES.includes(route) ? route : "/graph";
     state.activeRoute = targetRoute;
     state.activeTab = targetRoute.slice(1);
+    clearIngestPulse();
+
+    const shell = el("app-shell");
+    if (shell) {
+      shell.setAttribute("data-active-route", targetRoute);
+    }
 
     document.querySelectorAll(".route-view").forEach((sec) => {
       sec.classList.toggle("hidden", sec.getAttribute("data-route") !== targetRoute);
@@ -547,11 +594,9 @@
       state.inspectorOpen = false;
     }
     const asOfParam = state.asOfSelected ? `&as_of=${encodeURIComponent(state.asOfSelected)}` : "";
-    const [graph, decisionsResp, timeline] = await Promise.all([
-      apiFetch(`/graph?namespace=${encodeURIComponent(ns)}`),
-      apiFetch(`/decisions?namespace=${encodeURIComponent(ns)}&limit=100`),
-      apiFetch(`/timeline?namespace=${encodeURIComponent(ns)}${asOfParam}`),
-    ]);
+    const graph = await apiFetch(`/graph?namespace=${encodeURIComponent(ns)}`);
+    const decisionsResp = await apiFetch(`/decisions?namespace=${encodeURIComponent(ns)}&limit=100`);
+    const timeline = await apiFetch(`/timeline?namespace=${encodeURIComponent(ns)}${asOfParam}`);
 
     state.graph = graph;
     state.decisions = decisionsResp.decisions || [];
@@ -778,6 +823,73 @@
     };
   }
 
+  function createStatTile(label, value, accentClass, subText) {
+    const tile = makeEl("div", `stat-tile ${accentClass || "stat-accent-violet"}`);
+    tile.tabIndex = 0;
+    tile.appendChild(makeEl("span", "stat-tile-label", label));
+    tile.appendChild(makeEl("span", "stat-tile-value", String(value)));
+    if (subText) {
+      tile.appendChild(makeEl("span", "stat-tile-sub", subText));
+    }
+    return tile;
+  }
+
+  function createStatChip(label, value, accentClass) {
+    const chip = makeEl("span", `stat-chip ${accentClass || "stat-accent-violet"}`, `${label} ${value}`);
+    chip.tabIndex = 0;
+    return chip;
+  }
+
+  function renderGraphStats() {
+    const wrap = el("graph-stat-tiles");
+    if (!wrap) return;
+    clearNode(wrap);
+    const nodes = state.graph.nodes || [];
+    const edges = state.graph.edges || [];
+    const impactedSet = new Set(state.graph.impacted_memory_ids || []);
+    const activeCount = nodes.filter((n) => n.status === "active").length;
+    const modCount = nodes.filter((n) => n.status === "modified").length;
+    const supCount = nodes.filter((n) => n.status === "superseded").length;
+    wrap.appendChild(createStatChip("Nodes", nodes.length, "stat-accent-violet"));
+    wrap.appendChild(createStatChip("Active", activeCount, "stat-accent-jade"));
+    wrap.appendChild(createStatChip("Mod", modCount, "stat-accent-amber"));
+    wrap.appendChild(createStatChip("Hist", supCount, "stat-accent-slate"));
+    wrap.appendChild(createStatChip("Impacted", impactedSet.size, "stat-accent-coral"));
+    wrap.appendChild(createStatChip("Edges", edges.length, "stat-accent-violet"));
+  }
+
+  function renderDecisionStats() {
+    const wrap = el("decisions-stat-tiles");
+    if (!wrap) return;
+    clearNode(wrap);
+    const items = state.decisions || [];
+    const counts = { REPLACE: 0, MODIFY: 0, COEXIST: 0, REJECT: 0 };
+    for (const ev of items) {
+      if (counts[ev.decision] !== undefined) counts[ev.decision] += 1;
+    }
+    wrap.appendChild(createStatTile("Total Decisions", items.length, "stat-accent-violet"));
+    wrap.appendChild(createStatTile("REPLACE", counts.REPLACE, "stat-accent-rose"));
+    wrap.appendChild(createStatTile("MODIFY", counts.MODIFY, "stat-accent-amber"));
+    wrap.appendChild(createStatTile("COEXIST", counts.COEXIST, "stat-accent-jade"));
+    wrap.appendChild(createStatTile("REJECT", counts.REJECT, "stat-accent-slate"));
+  }
+
+  function renderMemoryStats() {
+    const wrap = el("memories-stat-tiles");
+    if (!wrap) return;
+    clearNode(wrap);
+    const nodes = state.graph.nodes || [];
+    const impactedSet = new Set(state.graph.impacted_memory_ids || []);
+    const active = nodes.filter((m) => m.status === "active").length;
+    const modified = nodes.filter((m) => m.status === "modified").length;
+    const superseded = nodes.filter((m) => m.status === "superseded").length;
+    wrap.appendChild(createStatTile("Total Memories", nodes.length, "stat-accent-violet"));
+    wrap.appendChild(createStatTile("Active", active, "stat-accent-jade"));
+    wrap.appendChild(createStatTile("Modified", modified, "stat-accent-amber"));
+    wrap.appendChild(createStatTile("Superseded", superseded, "stat-accent-slate"));
+    wrap.appendChild(createStatTile("Impacted", impactedSet.size, "stat-accent-coral"));
+  }
+
   function renderGraph() {
     const svgEl = el("graph-svg");
     const emptyEl = el("empty-canvas-state");
@@ -790,6 +902,7 @@
     const chainInfo = buildTimelineAndDisplayEdges(visibleNodes, allEdges);
     const displayEdges = chainInfo.displayEdges;
 
+    renderGraphStats();
     el("graph-counts-pill").textContent = `${visibleNodes.length} nodes / ${displayEdges.length} edges`;
     emptyEl.classList.toggle("hidden", visibleNodes.length > 0);
 
@@ -798,8 +911,33 @@
 
     const d3 = window.d3;
     const defs = makeSvgEl("defs");
+
+    const nodeGradSpecs = [
+      ["grad-node-active", "#182A2A", "#151926"],
+      ["grad-node-modified", "#2A2218", "#161824"],
+      ["grad-node-impacted", "#2D1D1A", "#181723"],
+      ["grad-node-superseded", "#171923", "#12131B"],
+    ];
+    for (const [id, c1, c2] of nodeGradSpecs) {
+      const lg = makeSvgEl("linearGradient", { id, x1: "0%", y1: "0%", x2: "100%", y2: "100%" });
+      lg.appendChild(makeSvgEl("stop", { offset: "0%", "stop-color": c1 }));
+      lg.appendChild(makeSvgEl("stop", { offset: "100%", "stop-color": c2 }));
+      defs.appendChild(lg);
+    }
+
+    const edgeGrad = makeSvgEl("linearGradient", {
+      id: "grad-edge-violet-jade",
+      x1: "0%",
+      y1: "0%",
+      x2: "100%",
+      y2: "0%",
+    });
+    edgeGrad.appendChild(makeSvgEl("stop", { offset: "0%", "stop-color": "#9361FF" }));
+    edgeGrad.appendChild(makeSvgEl("stop", { offset: "100%", "stop-color": "#00D6A3" }));
+    defs.appendChild(edgeGrad);
+
     const markerSpecs = [
-      ["arrow-TIMELINE_ORDER", "#56CCF2"],
+      ["arrow-TIMELINE_ORDER", state.theme === "vivid" ? "#00D6A3" : "#56CCF2"],
       ["arrow-SUPERSEDES", "#E8B4DA"],
       ["arrow-CONTRADICTS", "#F44D6D"],
       ["arrow-MODIFIES", "#F5B841"],
@@ -853,19 +991,31 @@
       const pIdx = bucket.indexOf(e);
 
       const geom = buildEdgeCurve(srcPos, dstPos, pIdx, bucket.length);
-      const color = edgeColor(e.relation_type);
+      const isVividTimeline = state.theme === "vivid" && e.relation_type === "TIMELINE_ORDER";
+      const color = isVividTimeline ? "url(#grad-edge-violet-jade)" : edgeColor(e.relation_type);
+      const dash = isVividTimeline ? "7,4" : edgeDashArray(e.relation_type);
       const dimmed =
         activeAtAsOfIds !== null &&
         (!activeAtAsOfIds.has(e.from_memory_id) || !activeAtAsOfIds.has(e.to_memory_id));
+      const isPulseEdge =
+        state.pulseEdgeIds.has(e.id) ||
+        (state.pulseMemoryId !== null &&
+          e.relation_type === "TIMELINE_ORDER" &&
+          (e.to_memory_id === state.pulseMemoryId || e.from_memory_id === state.pulseMemoryId));
+
+      const edgeClasses = ["mm-edge-path"];
+      if (dimmed) edgeClasses.push("dimmed");
+      if (state.theme === "vivid" && !dimmed && dash) edgeClasses.push("mm-edge-flow");
+      if (isPulseEdge) edgeClasses.push("is-pulse-edge");
 
       const gEdge = makeSvgEl("g", { class: "mm-edge" });
       const path = makeSvgEl("path", {
         d: geom.d,
-        class: `mm-edge-path${dimmed ? " dimmed" : ""}`,
+        class: edgeClasses.join(" "),
         stroke: color,
         "stroke-width": e.relation_type === "CONTRADICTS" ? "2.25" : "2",
         "stroke-opacity": e.relation_type === "DEPENDS_ON" ? "0.78" : null,
-        "stroke-dasharray": edgeDashArray(e.relation_type),
+        "stroke-dasharray": isPulseEdge && !dash ? "8,4" : dash,
         "marker-end": `url(#arrow-${e.relation_type})`,
       });
       gEdge.appendChild(path);
@@ -914,10 +1064,12 @@
       const isImpacted = impactedSet.has(mem.id);
       const isDimmed = activeAtAsOfIds !== null && !activeAtAsOfIds.has(mem.id);
 
+      const isPulseNode = state.pulseMemoryId === mem.id;
       const classes = ["mm-node", `mm-node-${mem.status}`];
       if (isSelected) classes.push("selected");
       if (isImpacted) classes.push("impacted");
       if (isDimmed) classes.push("dimmed");
+      if (isPulseNode) classes.push("is-pulse-node");
 
       const gNode = makeSvgEl("g", {
         class: classes.join(" "),
@@ -930,6 +1082,19 @@
       const svgTitle = makeSvgEl("title");
       svgTitle.textContent = `${mem.normalized_claim} [${mem.status}] (${shortDate(mem.valid_from)} -> ${shortDate(mem.valid_to)})`;
       gNode.appendChild(svgTitle);
+
+      if (isPulseNode) {
+        gNode.appendChild(
+          makeSvgEl("rect", {
+            x: -4,
+            y: -4,
+            width: NODE_W + 8,
+            height: NODE_H + 8,
+            rx: 16,
+            class: "mm-node-burst",
+          })
+        );
+      }
 
       gNode.appendChild(
         makeSvgEl("rect", {
@@ -1210,67 +1375,105 @@
     }
   }
 
+  function scoreToneClass(score) {
+    const val = Number(score);
+    if (!Number.isFinite(val)) return "score-slate";
+    if (val >= 0.85) return "score-jade";
+    if (val >= 0.6) return "score-amber";
+    return "score-coral";
+  }
+
+  function edgeChipColorClass(relType) {
+    if (relType === "TIMELINE_ORDER") return "edge-chip-sky";
+    if (relType === "COEXISTS_WITH") return "edge-chip-jade";
+    if (relType === "MODIFIES") return "edge-chip-amber";
+    if (relType === "SUPERSEDES") return "edge-chip-supersedes";
+    if (relType === "DEPENDS_ON") return "edge-chip-depends";
+    if (relType === "CONTRADICTS") return "edge-chip-contradicts";
+    return "edge-chip-sky";
+  }
+
+  function inspectorStatusClass(status, isImpacted) {
+    if (status === "superseded") return "inspector-status-superseded";
+    if (status === "modified") return "inspector-status-modified";
+    if (isImpacted) return "inspector-status-impacted";
+    return "inspector-status-active";
+  }
+
+  function makeInspectorCard(title, toneClass, focusable = true) {
+    const card = makeEl("section", `inspector-section-card ${toneClass}`);
+    if (focusable) card.tabIndex = 0;
+    card.appendChild(makeEl("div", "inspector-section-title", title));
+    return card;
+  }
+
+  function appendInspectorRow(grid, label, value, valueClass = "inspector-kv-val") {
+    grid.appendChild(makeEl("span", "inspector-kv-label", label));
+    const valEl = makeEl("span", valueClass, value);
+    valEl.title = String(value || "");
+    grid.appendChild(valEl);
+  }
+
+  function appendScoreMeterRow(container, label, rawScore) {
+    const val = rawScore === null || rawScore === undefined ? NaN : Number(rawScore);
+    const tone = scoreToneClass(val);
+    const pct = Number.isFinite(val) ? Math.max(0, Math.min(100, val * 100)) : 0;
+
+    const item = makeEl("div", `meter-row ${tone}`);
+    const head = makeEl("div", "meter-head");
+    head.appendChild(makeEl("span", "meter-label", label));
+    head.appendChild(
+      makeEl("span", "meter-value-pill", Number.isFinite(val) ? val.toFixed(2) : "--")
+    );
+    item.appendChild(head);
+
+    const track = makeEl("div", "meter-track");
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-label", label);
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "1");
+    track.setAttribute("aria-valuenow", Number.isFinite(val) ? val.toFixed(2) : "0");
+    const fill = makeEl("div", "meter-fill");
+    fill.style.width = `${pct.toFixed(1)}%`;
+    track.appendChild(fill);
+    item.appendChild(track);
+    container.appendChild(item);
+  }
+
   /* ── Shared Inspector Detail Renderer (used by Graph Drawer + Memories Detail Panel) ── */
   function populateInspectorContent(bodyEl, mem, { onSelectConnected }) {
     clearNode(bodyEl);
     const isImpacted = (state.graph.impacted_memory_ids || []).includes(mem.id);
+    const src = (state.graph.sources || {})[mem.source_id];
+    const ctxEntries = Object.entries(mem.context_tags || {});
+
+    // Header banner tinted by status + claim large + id muted
+    const hero = makeEl(
+      "section",
+      `inspector-hero-card ${inspectorStatusClass(mem.status, isImpacted)}`
+    );
+    hero.tabIndex = 0;
+
+    const heroTop = makeEl("div", "inspector-hero-top");
     const badgeRow = makeEl("div", "provenance-row");
     badgeRow.appendChild(makeEl("span", statusBadgeClass(mem.status), mem.status));
     if (isImpacted) {
       badgeRow.appendChild(makeEl("span", "badge badge-impacted", "Impacted Dependent"));
     }
-    bodyEl.appendChild(badgeRow);
+    heroTop.appendChild(badgeRow);
+    heroTop.appendChild(makeEl("span", "inspector-hero-id", mem.id));
+    hero.appendChild(heroTop);
+    hero.appendChild(makeEl("p", "inspector-hero-claim", mem.normalized_claim));
+    bodyEl.appendChild(hero);
 
-    bodyEl.appendChild(makeEl("p", "decision-card-claim", mem.normalized_claim));
-
-    const src = (state.graph.sources || {})[mem.source_id];
-    const grid = makeEl("div", "kv-grid");
-    const pairs = [
-      ["Subject", mem.subject_key],
-      ["Predicate", mem.predicate_key],
-      ["Object", mem.object_value],
-      ["Context", JSON.stringify(mem.context_tags || {})],
-      ["Valid From", mem.valid_from || "none"],
-      ["Valid To", mem.valid_to || "open (active)"],
-      ["Date Prec.", mem.date_precision],
-      ["Confidence", Number(mem.confidence).toFixed(2)],
-      [
-        "Source",
-        src
-          ? `${src.name} (${src.source_type}, trust=${Number(src.trust_score).toFixed(2)})`
-          : mem.source_id,
-      ],
-      ["Extraction", `${mem.extraction_engine} / ${mem.extraction_provider} / ${mem.model_version}`],
-      ["Ext Prompt", mem.prompt_version],
-    ];
-    for (const [k, v] of pairs) {
-      grid.appendChild(makeEl("span", "kv-label", k));
-      grid.appendChild(makeEl("span", "", v));
-    }
-    bodyEl.appendChild(grid);
-
-    const touching = (state.graph.edges || []).filter(
-      (e) => e.from_memory_id === mem.id || e.to_memory_id === mem.id
-    );
-    if (touching.length > 0) {
-      bodyEl.appendChild(makeEl("div", "kv-label", `Connected Edges (${touching.length})`));
-      const memById = new Map((state.graph.nodes || []).map((n) => [n.id, n]));
-      for (const edge of touching) {
-        const otherId = edge.from_memory_id === mem.id ? edge.to_memory_id : edge.from_memory_id;
-        const dir = edge.from_memory_id === mem.id ? "->" : "<-";
-        const other = memById.get(otherId);
-        const label = `${edge.relation_type} ${dir} ${
-          other ? `${other.subject_key} (${shortDate(other.valid_from)})` : otherId
-        }`;
-        const btn = makeEl("button", "edge-link-btn", label);
-        btn.type = "button";
-        btn.addEventListener("click", () => {
-          if (other && onSelectConnected) {
-            onSelectConnected(other.id);
-          }
-        });
-        bodyEl.appendChild(btn);
-      }
+    if (isImpacted) {
+      const impBox = makeEl(
+        "div",
+        "inspector-impacted-box",
+        "Impacted Dependent: upstream dependency changed or superseded — verify downstream compatibility."
+      );
+      impBox.tabIndex = 0;
+      bodyEl.appendChild(impBox);
     }
 
     const rejectedConflicts = (state.decisions || []).filter(
@@ -1280,13 +1483,154 @@
         ev.conflicting_memory_ids.includes(mem.id)
     );
     if (rejectedConflicts.length > 0) {
-      bodyEl.appendChild(makeEl("div", "kv-label", `Rejected Conflicts (${rejectedConflicts.length})`));
+      const conflictWrap = makeEl("div", "inspector-conflicts-wrap");
       for (const ev of rejectedConflicts) {
         const detail = ev.conflict_reason || ev.reason || "";
         const line = `Conflicts with: rejected claim "${ev.input_text}" (${shortDate(ev.created_at)}) — ${detail}`;
-        bodyEl.appendChild(makeEl("div", "conflict-line", line));
+        const box = makeEl("div", "conflict-line inspector-conflict-box", line);
+        box.tabIndex = 0;
+        conflictWrap.appendChild(box);
+      }
+      bodyEl.appendChild(conflictWrap);
+    }
+
+    const sectionsGrid = makeEl("div", "inspector-sections-grid");
+
+    // CLAIM (violet tint)
+    const claimCard = makeInspectorCard("CLAIM", "inspector-card-violet");
+    const claimGrid = makeEl("div", "inspector-kv-grid");
+    appendInspectorRow(claimGrid, "Subject", mem.subject_key, "inspector-kv-val cell-mono-wrap");
+    appendInspectorRow(claimGrid, "Predicate", mem.predicate_key, "inspector-kv-val cell-mono-wrap");
+    appendInspectorRow(claimGrid, "Object", mem.object_value, "inspector-kv-val cell-strong");
+    claimGrid.appendChild(makeEl("span", "inspector-kv-label", "Context"));
+    const ctxWrap = makeEl("div", "inspector-chip-list");
+    if (ctxEntries.length === 0) {
+      ctxWrap.appendChild(makeEl("span", "mem-context-chip mem-context-muted", "global"));
+    } else {
+      for (const [k, v] of ctxEntries) {
+        ctxWrap.appendChild(makeEl("span", "mem-context-chip", `${k}=${v}`));
       }
     }
+    claimGrid.appendChild(ctxWrap);
+    claimCard.appendChild(claimGrid);
+    sectionsGrid.appendChild(claimCard);
+
+    // VALIDITY (cyan/sky tint + timeline bar open vs closed)
+    const isClosed = Boolean(mem.valid_to);
+    const valCard = makeInspectorCard("VALIDITY", "inspector-card-sky");
+    const valBarWrap = makeEl("div", `validity-timeline ${isClosed ? "is-closed" : "is-open"}`);
+    const valLabels = makeEl("div", "validity-timeline-labels");
+    valLabels.appendChild(makeEl("span", "validity-date", shortDate(mem.valid_from)));
+    valLabels.appendChild(
+      makeEl("span", "validity-state-pill", isClosed ? `closed (${shortDate(mem.valid_to)})` : "open (active)")
+    );
+    valBarWrap.appendChild(valLabels);
+    const valTrack = makeEl("div", "validity-track");
+    const valFill = makeEl("div", "validity-fill");
+    const valMarker = makeEl("span", "validity-marker");
+    valTrack.append(valFill, valMarker);
+    valBarWrap.appendChild(valTrack);
+    valCard.appendChild(valBarWrap);
+
+    const valGrid = makeEl("div", "inspector-kv-grid");
+    appendInspectorRow(valGrid, "Valid From", mem.valid_from || "none", "inspector-kv-val cell-mono-wrap");
+    appendInspectorRow(valGrid, "Valid To", mem.valid_to || "open (active)", "inspector-kv-val cell-mono-wrap");
+    appendInspectorRow(valGrid, "Date Prec.", mem.date_precision, "inspector-kv-val cell-mono-wrap");
+    valCard.appendChild(valGrid);
+    sectionsGrid.appendChild(valCard);
+
+    // CONFIDENCE & TRUST (coloured meters)
+    const meterTone = scoreToneClass(
+      Math.min(Number(mem.confidence) || 1, src ? Number(src.trust_score) : 1)
+    );
+    const confCard = makeInspectorCard("CONFIDENCE & TRUST", `inspector-card-meter ${meterTone}`);
+    const metersWrap = makeEl("div", "meters-stack");
+    appendScoreMeterRow(metersWrap, "Confidence", mem.confidence);
+    appendScoreMeterRow(metersWrap, "Source Trust", src ? src.trust_score : null);
+    confCard.appendChild(metersWrap);
+    sectionsGrid.appendChild(confCard);
+
+    // PROVENANCE / SOURCE (jade tint)
+    const provCard = makeInspectorCard("PROVENANCE / SOURCE", "inspector-card-jade");
+    const provGrid = makeEl("div", "inspector-kv-grid");
+    appendInspectorRow(provGrid, "Source", src ? src.name : mem.source_id, "inspector-kv-val cell-strong");
+    provGrid.appendChild(makeEl("span", "inspector-kv-label", "Type"));
+    const typeWrap = makeEl("div", "inspector-chip-list");
+    typeWrap.appendChild(
+      makeEl("span", "mem-source-type-chip", src ? src.source_type : "unknown")
+    );
+    provGrid.appendChild(typeWrap);
+    appendInspectorRow(
+      provGrid,
+      "Trust",
+      src ? Number(src.trust_score).toFixed(2) : "--",
+      "inspector-kv-val cell-mono-wrap"
+    );
+    provCard.appendChild(provGrid);
+    sectionsGrid.appendChild(provCard);
+
+    // EXTRACTION (violet tint + AI badge)
+    const extCard = makeInspectorCard("EXTRACTION", "inspector-card-violet");
+    const isAiExt = mem.extraction_engine === "llm";
+    const isFallbackExt = mem.extraction_engine === "rule_fallback";
+    const extHead = makeEl("div", "inspector-chip-list");
+    extHead.appendChild(
+      makeEl(
+        "span",
+        isAiExt
+          ? "badge badge-ai"
+          : isFallbackExt
+          ? "badge badge-fallback"
+          : "badge badge-muted",
+        isAiExt ? `AI / ${mem.extraction_engine}` : mem.extraction_engine
+      )
+    );
+    extCard.appendChild(extHead);
+    const extGrid = makeEl("div", "inspector-kv-grid");
+    appendInspectorRow(extGrid, "Provider", mem.extraction_provider, "inspector-kv-val cell-mono-wrap");
+    appendInspectorRow(extGrid, "Model", mem.model_version, "inspector-kv-val cell-mono-wrap");
+    appendInspectorRow(extGrid, "Prompt", mem.prompt_version, "inspector-kv-val cell-mono-wrap");
+    extCard.appendChild(extGrid);
+    sectionsGrid.appendChild(extCard);
+
+    // CONNECTED EDGES (clickable chips coloured to match graph legend)
+    const touching = (state.graph.edges || []).filter(
+      (e) => e.from_memory_id === mem.id || e.to_memory_id === mem.id
+    );
+    if (touching.length > 0) {
+      const edgesCard = makeInspectorCard(
+        `CONNECTED EDGES (${touching.length})`,
+        "inspector-card-edges",
+        false
+      );
+      const edgesList = makeEl("div", "inspector-edges-list");
+      const memById = new Map((state.graph.nodes || []).map((n) => [n.id, n]));
+      for (const edge of touching) {
+        const otherId = edge.from_memory_id === mem.id ? edge.to_memory_id : edge.from_memory_id;
+        const dir = edge.from_memory_id === mem.id ? "->" : "<-";
+        const other = memById.get(otherId);
+        const label = `${edge.relation_type} ${dir} ${
+          other ? `${other.subject_key} (${shortDate(other.valid_from)})` : otherId
+        }`;
+        const btn = makeEl(
+          "button",
+          `edge-link-btn ${edgeChipColorClass(edge.relation_type)}`,
+          label
+        );
+        btn.type = "button";
+        btn.title = other ? `${edge.relation_type}: ${other.normalized_claim}` : label;
+        btn.addEventListener("click", () => {
+          if (other && onSelectConnected) {
+            onSelectConnected(other.id);
+          }
+        });
+        edgesList.appendChild(btn);
+      }
+      edgesCard.appendChild(edgesList);
+      sectionsGrid.appendChild(edgesCard);
+    }
+
+    bodyEl.appendChild(sectionsGrid);
   }
 
   function renderInspector() {
@@ -1346,7 +1690,15 @@
     state.decisionFilters.engine = selectEl.value;
   }
 
+  function decisionCardTypeClass(decision) {
+    if (decision === "REPLACE") return "decision-card-replace";
+    if (decision === "MODIFY") return "decision-card-modify";
+    if (decision === "COEXIST") return "decision-card-coexist";
+    return "decision-card-reject";
+  }
+
   function renderDecisions() {
+    renderDecisionStats();
     const listEl = el("decisions-list");
     clearNode(listEl);
     const allItems = state.decisions || [];
@@ -1380,7 +1732,12 @@
     }
 
     for (const ev of items) {
-      const card = makeEl("article", "decision-card");
+      const isExpanded = state.expandedDecisionIds.has(ev.id);
+      const card = makeEl(
+        "article",
+        `decision-card ${decisionCardTypeClass(ev.decision)}${isExpanded ? " is-expanded" : ""}`
+      );
+      card.tabIndex = 0;
       const top = makeEl("div", "decision-card-top");
       top.appendChild(makeEl("span", decisionBadgeClass(ev.decision), ev.decision));
 
@@ -1404,15 +1761,61 @@
       top.appendChild(rightTags);
       card.appendChild(top);
 
-      card.appendChild(makeEl("p", "decision-card-claim", ev.input_text));
-      card.appendChild(makeEl("p", "decision-card-reason", ev.reason));
+      const claimEl = makeEl("p", "decision-card-claim", ev.input_text);
+      claimEl.title = ev.input_text || "";
+      card.appendChild(claimEl);
+
+      const reasonWrap = makeEl("div", "decision-reason-wrap");
+      const reasonEl = makeEl("p", "decision-card-reason", ev.reason);
+      reasonEl.title = ev.reason || "";
+      reasonWrap.appendChild(reasonEl);
 
       const conflictText = formatConflictLine(ev);
-      if (conflictText) {
-        card.appendChild(makeEl("p", "conflict-line", conflictText));
-      }
+      const notices = state.failoverByEventId.get(ev.id) || [];
+      const needsToggle =
+        String(ev.reason || "").length > 120 ||
+        String(ev.input_text || "").length > 112 ||
+        conflictText.length > 52 ||
+        notices.length > 0;
 
-      const prov = makeEl("div", "provenance-row");
+      const toggleRow = makeEl("div", "decision-card-toggle-row");
+      if (needsToggle) {
+        const toggleBtn = makeEl("button", "btn-card-toggle", isExpanded ? "less" : "more");
+        toggleBtn.type = "button";
+        toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+        toggleBtn.addEventListener("click", (evt) => {
+          evt.stopPropagation();
+          const next = !state.expandedDecisionIds.has(ev.id);
+          if (next) state.expandedDecisionIds.add(ev.id);
+          else state.expandedDecisionIds.delete(ev.id);
+          card.classList.toggle("is-expanded", next);
+          toggleBtn.textContent = next ? "less" : "more";
+          toggleBtn.setAttribute("aria-expanded", String(next));
+        });
+        toggleRow.appendChild(toggleBtn);
+      }
+      reasonWrap.appendChild(toggleRow);
+      card.appendChild(reasonWrap);
+
+      const slotEl = makeEl(
+        "div",
+        conflictText || notices.length > 0
+          ? "decision-card-slot"
+          : "decision-card-slot decision-card-slot-empty"
+      );
+      if (conflictText) {
+        const cEl = makeEl("p", "conflict-line", conflictText);
+        cEl.title = conflictText;
+        slotEl.appendChild(cEl);
+      }
+      for (const n of notices) {
+        const nEl = makeEl("div", "failover-box", n);
+        nEl.title = n;
+        slotEl.appendChild(nEl);
+      }
+      card.appendChild(slotEl);
+
+      const prov = makeEl("div", "provenance-row decision-card-prov");
       prov.appendChild(
         makeEl("span", isAiEngine ? "prov-chip prov-chip-ai" : "prov-chip", `provider=${ev.provider}`)
       );
@@ -1424,11 +1827,6 @@
       }
       prov.appendChild(makeEl("span", "prov-chip", `status=${ev.validation_status}`));
       card.appendChild(prov);
-
-      const notices = state.failoverByEventId.get(ev.id) || [];
-      for (const n of notices) {
-        card.appendChild(makeEl("div", "failover-box", n));
-      }
 
       listEl.appendChild(card);
     }
@@ -1468,6 +1866,7 @@
   }
 
   function renderMemoriesPage() {
+    renderMemoryStats();
     const tbody = el("memories-table-body");
     const emptyEl = el("memories-empty-state");
     const countBadge = el("memories-count-badge");
@@ -1511,31 +1910,94 @@
       const isSelected = state.selectedNodeId === mem.id;
       const isImpacted = impactedSet.has(mem.id);
       const src = sources[mem.source_id];
-      const tr = makeEl("tr", isSelected ? "is-selected" : "");
+      const rowStripeClass = isImpacted
+        ? "mem-row-impacted"
+        : mem.status === "modified"
+        ? "mem-row-modified"
+        : mem.status === "superseded"
+        ? "mem-row-superseded"
+        : "mem-row-active";
+      const tr = makeEl("tr", `${rowStripeClass}${isSelected ? " is-selected" : ""}`);
       tr.tabIndex = 0;
       tr.setAttribute("data-mem-id", mem.id);
 
-      const tdVal = makeEl("td", "cell-strong", mem.object_value || mem.normalized_claim);
-      const tdSubj = makeEl("td", "cell-mono", `${mem.subject_key} · ${mem.predicate_key}`);
+      const valText = mem.object_value || mem.normalized_claim;
+      const tdVal = makeEl("td", "mem-col-val");
+      tdVal.setAttribute("data-label", "Value");
+      const valSpan = makeEl("span", "mem-val-text cell-strong", valText);
+      valSpan.title = valText;
+      tdVal.appendChild(valSpan);
 
-      const tdStatus = makeEl("td");
-      tdStatus.appendChild(makeEl("span", statusBadgeClass(mem.status), mem.status));
+      const tdSubj = makeEl("td", "mem-col-subj");
+      tdSubj.setAttribute("data-label", "Subject / Predicate");
+      const subjStack = makeEl("div", "mem-subj-stack");
+      const subjLine = makeEl("span", "mem-subject cell-strong", mem.subject_key);
+      subjLine.title = mem.subject_key;
+      const predLine = makeEl("span", "mem-predicate", mem.predicate_key);
+      predLine.title = mem.predicate_key;
+      subjStack.append(subjLine, predLine);
+      tdSubj.appendChild(subjStack);
+
+      const tdStatus = makeEl("td", "mem-col-status");
+      tdStatus.setAttribute("data-label", "Status");
+      const statusGroup = makeEl("div", "mem-status-group");
+      statusGroup.appendChild(makeEl("span", statusBadgeClass(mem.status), mem.status));
       if (isImpacted) {
-        tdStatus.appendChild(makeEl("span", "badge badge-impacted", "IMPACTED"));
+        statusGroup.appendChild(makeEl("span", "badge badge-impacted", "IMPACTED"));
+      }
+      tdStatus.appendChild(statusGroup);
+
+      const validityText = `${shortDate(mem.valid_from)} -> ${shortDate(mem.valid_to)}`;
+      const tdValidity = makeEl("td", "mem-col-validity cell-mono");
+      tdValidity.setAttribute("data-label", "Validity");
+      tdValidity.title = `${mem.valid_from || "none"} -> ${mem.valid_to || "open"}`;
+      tdValidity.textContent = validityText;
+
+      const ctxEntries = Object.entries(mem.context_tags || {});
+      const tdCtx = makeEl("td", "mem-col-context");
+      tdCtx.setAttribute("data-label", "Context");
+      if (ctxEntries.length === 0) {
+        tdCtx.appendChild(makeEl("span", "mem-context-chip mem-context-muted", "global"));
+      } else {
+        const ctxGroup = makeEl("div", "mem-chip-inline");
+        for (const [k, v] of ctxEntries) {
+          ctxGroup.appendChild(makeEl("span", "mem-context-chip", `${k}=${v}`));
+        }
+        tdCtx.appendChild(ctxGroup);
       }
 
-      const tdFrom = makeEl("td", "cell-mono", shortDate(mem.valid_from));
-      const tdTo = makeEl("td", "cell-mono", shortDate(mem.valid_to));
+      const tdSrc = makeEl("td", "mem-col-source");
+      tdSrc.setAttribute("data-label", "Source");
+      const srcWrap = makeEl("div", "mem-source-wrap");
+      const srcName = src ? src.name : mem.source_id;
+      const srcType = src ? src.source_type : "unknown";
+      const srcNameEl = makeEl("span", "mem-source-name", srcName);
+      srcNameEl.title = src ? `${src.name} (${src.source_type})` : mem.source_id;
+      srcWrap.appendChild(srcNameEl);
+      srcWrap.appendChild(makeEl("span", "mem-source-type-chip", srcType));
+      tdSrc.appendChild(srcWrap);
 
-      const ctxEntries = Object.entries(mem.context_tags || {})
-        .map(([k, v]) => `${k}=${v}`)
-        .join(", ");
-      const tdCtx = makeEl("td", "cell-mono", ctxEntries || "global");
-      const tdSrc = makeEl("td", "", src ? `${src.name} (${src.source_type})` : mem.source_id);
-      const tdTrust = makeEl("td", "cell-mono", src ? Number(src.trust_score).toFixed(2) : "--");
-      const tdConf = makeEl("td", "cell-mono", Number(mem.confidence).toFixed(2));
+      const trustVal = src ? Number(src.trust_score) : NaN;
+      const confVal = Number(mem.confidence);
+      const tdScores = makeEl("td", "mem-col-scores");
+      tdScores.setAttribute("data-label", "Trust / Conf");
+      const scoresWrap = makeEl("div", "mem-scores-wrap");
+      const trustChip = makeEl(
+        "span",
+        `mem-score-chip ${scoreToneClass(trustVal)}`,
+        `T ${Number.isFinite(trustVal) ? trustVal.toFixed(2) : "--"}`
+      );
+      trustChip.title = `Source Trust: ${Number.isFinite(trustVal) ? trustVal.toFixed(2) : "--"}`;
+      const confChip = makeEl(
+        "span",
+        `mem-score-chip ${scoreToneClass(confVal)}`,
+        `C ${Number.isFinite(confVal) ? confVal.toFixed(2) : "--"}`
+      );
+      confChip.title = `Confidence: ${Number.isFinite(confVal) ? confVal.toFixed(2) : "--"}`;
+      scoresWrap.append(trustChip, confChip);
+      tdScores.appendChild(scoresWrap);
 
-      tr.append(tdVal, tdSubj, tdStatus, tdFrom, tdTo, tdCtx, tdSrc, tdTrust, tdConf);
+      tr.append(tdVal, tdSubj, tdStatus, tdValidity, tdCtx, tdSrc, tdScores);
 
       const selectRow = () => {
         state.selectedNodeId = mem.id;
@@ -1562,13 +2024,45 @@
     return status === "Implemented" ? "badge badge-active" : "badge badge-modify";
   }
 
-  function providerStatusClass(statusText) {
+  function providerTone(statusText) {
     const low = String(statusText || "").toLowerCase();
-    if (low.includes("available")) return "badge badge-active";
-    if (low.includes("retired") || low.includes("unavailable") || low.includes("http 402")) {
-      return "badge badge-reject";
+    if (low.includes("unavailable") || low.includes("402")) {
+      return { badge: "badge badge-replace badge-wrap", card: "provider-card-rose" };
     }
-    return "badge badge-warn";
+    if (low.includes("retired")) {
+      return { badge: "badge badge-reject badge-wrap", card: "provider-card-slate" };
+    }
+    if (
+      low.includes("rate-limited") ||
+      low.includes("disabled") ||
+      low.includes("excluded") ||
+      low.includes("key absent")
+    ) {
+      return { badge: "badge badge-modify badge-wrap", card: "provider-card-amber" };
+    }
+    if (low.includes("available") || low.includes("primary")) {
+      return { badge: "badge badge-active badge-wrap", card: "provider-card-jade" };
+    }
+    return { badge: "badge badge-warn badge-wrap", card: "provider-card-amber" };
+  }
+
+  function providerStatusClass(statusText) {
+    return providerTone(statusText).badge;
+  }
+
+  function providerSmokeClass(smokeText) {
+    const low = String(smokeText || "").toLowerCase();
+    if (low.startsWith("pass")) return "badge badge-active";
+    if (low.startsWith("fail")) return "badge badge-replace";
+    return "badge badge-muted";
+  }
+
+  function engineThemeTone(engineName) {
+    const low = String(engineName || "").toLowerCase();
+    if (low.includes("gemini")) return { bar: "results-bar-jade", stat: "stat-accent-jade", badge: "badge-active" };
+    if (low.includes("groq")) return { bar: "results-bar-violet", stat: "stat-accent-violet", badge: "badge-ai" };
+    if (low.includes("rule")) return { bar: "results-bar-amber", stat: "stat-accent-amber", badge: "badge-modify" };
+    return { bar: "results-bar-slate", stat: "stat-accent-slate", badge: "badge-muted" };
   }
 
   function renderResultsPage() {
@@ -1579,45 +2073,102 @@
     el("results-disclosure").textContent = data.historical_note || "";
     el("results-frozen-meta").textContent = `${frozen.tag || "frozen"} (${frozen.prompts || ""}) • SHA256 ${(frozen.sha256 || "").slice(0, 10)}...`;
 
-    const frozenTbody = el("results-frozen-tbody");
-    clearNode(frozenTbody);
-    const failuresEl = el("results-failures-list");
-    clearNode(failuresEl);
+    const statWrap = el("results-stat-tiles");
+    if (statWrap) clearNode(statWrap);
+    const barsWrap = el("results-frozen-bars");
+    if (barsWrap) clearNode(barsWrap);
 
-    for (const row of frozen.rows || []) {
-      const tr = makeEl("tr");
-      tr.appendChild(makeEl("td", "cell-strong", row.engine));
-      tr.appendChild(makeEl("td", "cell-mono", row.overall));
-      tr.appendChild(makeEl("td", "cell-mono", String(row.macro_f1)));
-      tr.appendChild(makeEl("td", "cell-mono", row.replace));
-      tr.appendChild(makeEl("td", "cell-mono", row.modify));
-      tr.appendChild(makeEl("td", "cell-mono", row.coexist));
-      tr.appendChild(makeEl("td", "cell-mono", row.reject));
-      tr.appendChild(makeEl("td", "cell-mono", row.ooo_ok));
-      tr.appendChild(makeEl("td", "cell-mono", row.imp_ok));
-      tr.appendChild(makeEl("td", "cell-mono", row.recall_at_5));
-      tr.appendChild(makeEl("td", "cell-mono", row.temporal));
-      tr.appendChild(makeEl("td", "cell-mono", row.latency_ms));
-      tr.appendChild(makeEl("td", "", `${row.execution} | err=${row.errors}`));
-      frozenTbody.appendChild(tr);
+    const rows = frozen.rows || [];
+    const totalCases = Number(frozen.total_cases) || 20;
 
-      const failBox = makeEl("div", "compare-card");
-      failBox.appendChild(
-        makeEl(
-          "div",
-          "decision-card-claim",
-          `${row.engine} — Failing Cases (${(row.failing_cases || []).length}):`
-        )
-      );
-      failBox.appendChild(
-        makeEl("div", "decision-card-reason", (row.failing_cases || []).join("; "))
-      );
-      if (row.failing_temporal && row.failing_temporal.length > 0) {
-        failBox.appendChild(
-          makeEl("div", "muted", `Failing temporal queries: ${row.failing_temporal.join(", ")}`)
+    for (const row of rows) {
+      const tone = engineThemeTone(row.engine);
+      const scoreMatch = String(row.overall || "").match(/^(\d+)\s*\/\s*(\d+)/);
+      const numScore = scoreMatch ? Number(scoreMatch[1]) : 0;
+      const denomScore = scoreMatch && Number(scoreMatch[2]) > 0 ? Number(scoreMatch[2]) : totalCases;
+      const shortScore = scoreMatch ? `${scoreMatch[1]}/${scoreMatch[2]}` : String(row.overall || "--");
+      const pct = Math.max(0, Math.min(100, (numScore / denomScore) * 100));
+
+      if (statWrap) {
+        statWrap.appendChild(
+          createStatTile(row.engine, shortScore, tone.stat, `Macro-F1 ${row.macro_f1}`)
         );
       }
-      failuresEl.appendChild(failBox);
+
+      if (barsWrap) {
+        const card = makeEl("article", `results-bar-card ${tone.bar}`);
+        const head = makeEl("div", "results-bar-head");
+        head.appendChild(makeEl("span", "results-bar-title", row.engine));
+
+        const right = makeEl("div", "provenance-row");
+        right.appendChild(makeEl("span", `badge ${tone.badge}`, shortScore));
+        right.appendChild(makeEl("span", "results-bar-score", String(row.overall)));
+        head.appendChild(right);
+        card.appendChild(head);
+
+        const track = makeEl("div", "results-bar-track");
+        track.setAttribute("role", "progressbar");
+        track.setAttribute("aria-label", `${row.engine} score`);
+        track.setAttribute("aria-valuemin", "0");
+        track.setAttribute("aria-valuemax", String(denomScore));
+        track.setAttribute("aria-valuenow", String(numScore));
+        const fill = makeEl("div", "results-bar-fill");
+        fill.style.width = `${pct.toFixed(1)}%`;
+        track.appendChild(fill);
+        card.appendChild(track);
+
+        const quickChips = makeEl("div", "provenance-row");
+        quickChips.appendChild(makeEl("span", "prov-chip", `Macro-F1=${row.macro_f1}`));
+        quickChips.appendChild(makeEl("span", "prov-chip", `ooo_ok=${row.ooo_ok}`));
+        quickChips.appendChild(makeEl("span", "prov-chip", `imp_ok=${row.imp_ok}`));
+        quickChips.appendChild(makeEl("span", "prov-chip", `Recall@5=${row.recall_at_5}`));
+        quickChips.appendChild(makeEl("span", "prov-chip", `Temporal=${row.temporal}`));
+        card.appendChild(quickChips);
+
+        const details = makeEl("details", "results-bar-details");
+        details.appendChild(makeEl("summary", "", `Expand per-class breakdown, execution & failing cases (${(row.failing_cases || []).length} failures)`));
+
+        const grid = makeEl("div", "results-detail-grid");
+        const detailPairs = [
+          ["Overall", row.overall],
+          ["Macro-F1", String(row.macro_f1)],
+          ["REPLACE (4)", row.replace],
+          ["MODIFY (4)", row.modify],
+          ["COEXIST (9)", row.coexist],
+          ["REJECT (3)", row.reject],
+          ["ooo_ok", row.ooo_ok],
+          ["imp_ok", row.imp_ok],
+          ["Recall@5", row.recall_at_5],
+          ["Temporal", row.temporal],
+          ["p50 / p95 (ms)", row.latency_ms],
+          ["Execution & Errors", `${row.execution} | err=${row.errors}`],
+        ];
+        for (const [k, v] of detailPairs) {
+          const item = makeEl("div", "results-detail-item");
+          item.appendChild(makeEl("span", "kv-label", k));
+          item.appendChild(makeEl("span", "cell-mono", v));
+          grid.appendChild(item);
+        }
+        details.appendChild(grid);
+
+        const failWrap = makeEl("div", "results-detail-failures");
+        const failList = row.failing_cases || [];
+        failWrap.appendChild(
+          makeEl(
+            "div",
+            "",
+            failList.length > 0 ? `Failing Cases (${failList.length}): ${failList.join("; ")}` : "Failing Cases (0): None"
+          )
+        );
+        if (row.failing_temporal && row.failing_temporal.length > 0) {
+          failWrap.appendChild(
+            makeEl("div", "muted", `Failing Temporal Queries: ${row.failing_temporal.join(", ")}`)
+          );
+        }
+        details.appendChild(failWrap);
+        card.appendChild(details);
+        barsWrap.appendChild(card);
+      }
     }
 
     el("results-dev-note").textContent = data.dev_vs_test_note || "";
@@ -1637,18 +2188,28 @@
       devTbody.appendChild(tr);
     }
 
-    const provTbody = el("results-providers-tbody");
-    clearNode(provTbody);
-    for (const p of data.provider_availability || []) {
-      const tr = makeEl("tr");
-      tr.appendChild(makeEl("td", "cell-strong", p.provider));
-      tr.appendChild(makeEl("td", "cell-mono", p.model));
-      const tdSt = makeEl("td");
-      tdSt.appendChild(makeEl("span", providerStatusClass(p.status), p.status));
-      tr.appendChild(tdSt);
-      tr.appendChild(makeEl("td", "cell-mono", p.smoke));
-      tr.appendChild(makeEl("td", "", p.notes));
-      provTbody.appendChild(tr);
+    const provGrid = el("results-providers-grid");
+    if (provGrid) {
+      clearNode(provGrid);
+      for (const p of data.provider_availability || []) {
+        const tone = providerTone(p.status);
+        const card = makeEl("article", `provider-card ${tone.card}`);
+        card.tabIndex = 0;
+
+        const head = makeEl("div", "provider-card-head");
+        head.appendChild(makeEl("span", "provider-card-name cell-strong", p.provider));
+        head.appendChild(makeEl("span", providerSmokeClass(p.smoke), p.smoke));
+        card.appendChild(head);
+
+        card.appendChild(makeEl("div", "provider-card-model cell-mono", `model=${p.model}`));
+
+        const statusWrap = makeEl("div", "provider-card-status");
+        statusWrap.appendChild(makeEl("span", tone.badge, p.status));
+        card.appendChild(statusWrap);
+
+        card.appendChild(makeEl("p", "provider-card-notes", p.notes));
+        provGrid.appendChild(card);
+      }
     }
 
     const reqTbody = el("results-requirements-tbody");
@@ -1732,13 +2293,29 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...payload, namespace: state.namespace }),
       });
+      clearIngestPulse();
       recordIngestMetadata(resp, false);
       showIncomingAnimation(resp, false);
       if (resp.memory) {
         state.selectedNodeId = resp.memory.id;
+        state.pulseMemoryId = resp.memory.id;
+      } else if (
+        resp.decision_event &&
+        Array.isArray(resp.decision_event.conflicting_memory_ids) &&
+        resp.decision_event.conflicting_memory_ids.length > 0
+      ) {
+        state.pulseMemoryId = resp.decision_event.conflicting_memory_ids[0];
+      }
+      if (Array.isArray(resp.edges)) {
+        state.pulseEdgeIds = new Set(resp.edges.map((e) => e.id));
       }
       state.compareDirty = true;
       await refreshAllData({ preserveLayout: true });
+      state.pulseTimer = setTimeout(() => {
+        clearIngestPulse();
+        document.querySelectorAll(".is-pulse-node").forEach((n) => n.classList.remove("is-pulse-node"));
+        document.querySelectorAll(".is-pulse-edge").forEach((e) => e.classList.remove("is-pulse-edge"));
+      }, 1450);
       await refreshHealth();
       if (state.activeRoute === "/compare") {
         await runCompare();
@@ -1800,6 +2377,7 @@
           reset: true,
         }),
       });
+      clearIngestPulse();
       state.recordedEventIds.clear();
       state.failoverByEventId.clear();
       state.manualPositions.clear();
@@ -1870,6 +2448,8 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ namespace: state.namespace }),
       });
+      clearIngestPulse();
+      clearIngestPulse();
       state.recordedEventIds.clear();
       state.failoverByEventId.clear();
       state.manualPositions.clear();
@@ -1991,7 +2571,8 @@
       } else {
         for (const item of mmItems) {
           const m = item.memory;
-          const card = makeEl("div", "compare-card");
+          const card = makeEl("div", "compare-card compare-card-clean");
+          card.tabIndex = 0;
           const top = makeEl("div", "decision-card-top");
           top.appendChild(makeEl("span", statusBadgeClass(m.status), m.status));
           top.appendChild(makeEl("span", "mono-id muted", `${shortDate(m.valid_from)} -> ${shortDate(m.valid_to)}`));
@@ -2013,9 +2594,11 @@
         naiveList.appendChild(makeEl("p", "helper-text", "No append-only keyword matches found."));
       } else {
         for (const item of naiveItems) {
-          const card = makeEl("div", "compare-card");
-          const top = makeEl("div", "decision-card-top");
           const tagInfo = classifyNaiveEntry(item.raw_text, mmRawSet);
+          const isCluttered = tagInfo.label !== "VALID MATCH";
+          const card = makeEl("div", isCluttered ? "compare-card compare-card-cluttered" : "compare-card");
+          card.tabIndex = 0;
+          const top = makeEl("div", "decision-card-top");
           top.appendChild(makeEl("span", tagInfo.cls, tagInfo.label));
           top.appendChild(makeEl("span", "mono-id muted", shortDate(item.ingested_at)));
           card.appendChild(top);
@@ -2053,6 +2636,16 @@
   function wireEvents() {
     el("btn-dismiss-error").addEventListener("click", hideError);
     el("btn-dismiss-notice").addEventListener("click", hideNotice);
+
+    const themeBtn = el("btn-theme-toggle");
+    if (themeBtn) {
+      themeBtn.addEventListener("click", () => {
+        const nextTheme = state.theme === "vivid" ? "calm" : "vivid";
+        applyTheme(nextTheme);
+        saveTheme(nextTheme);
+        renderGraph();
+      });
+    }
 
     // Sidebar route navigation + keyboard arrow traversal
     const navButtons = Array.from(document.querySelectorAll(".nav-btn[data-route]"));
@@ -2261,6 +2854,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", async () => {
+    applyTheme(readSavedTheme());
     renderStepButtons();
     updatePresetButtonStyles();
     renderLastIngestResult();

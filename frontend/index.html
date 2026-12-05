@@ -1,17 +1,18 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="vivid">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MemoryMesh — Conflict-Aware Long-Term AI Memory</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23090A0E'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%239361FF'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=6">
   <script src="./vendor/d3.min.js" defer></script>
   <script src="./vendor/dagre.min.js" defer></script>
-  <script src="./app.js" defer></script>
+  <script src="./app.js?v=6" defer></script>
 </head>
 <body>
-  <div class="app-shell">
+  <div class="aurora-backdrop" aria-hidden="true"></div>
+  <div id="app-shell" class="app-shell" data-active-route="/graph">
     <!-- Shared Top Header (all routes) -->
     <header class="top-bar">
       <div class="brand">
@@ -25,7 +26,7 @@
       <div class="header-controls">
         <label class="ns-control" for="namespace-input">
           <span class="label-cap">Namespace</span>
-          <input id="namespace-input" type="text" value="demo" maxlength="64" pattern="[a-zA-Z0-9_-]{1,64}" spellcheck="false">
+          <input id="namespace-input" type="text" value="demo" maxlength="64" pattern="[a-zA-Z0-9_\-]{1,64}" spellcheck="false">
           <button id="btn-load-ns" type="button" class="btn btn-ghost btn-sm">Load</button>
         </label>
       </div>
@@ -34,6 +35,7 @@
         <span id="pill-health" class="status-pill neutral">API: checking...</span>
         <span id="pill-provider" class="status-pill neutral">LLM: checking...</span>
         <span id="pill-quota" class="status-pill neutral">Quota: --</span>
+        <button id="btn-theme-toggle" type="button" class="btn btn-ghost btn-sm theme-toggle-btn" aria-pressed="true" data-tooltip="Toggle Vivid or Calm theme">Theme: Vivid</button>
         <button id="btn-refresh-all" type="button" class="btn btn-ghost btn-sm" title="Refresh graph & health" data-tooltip="Refresh health & graph">Refresh</button>
       </div>
     </header>
@@ -115,6 +117,13 @@
         <!-- Route 1: #/graph (Canvas + Time-Travel Dock + Closable Inspector Drawer) -->
         <section id="view-graph" class="route-view graph-view" data-route="/graph">
           <div class="graph-main-column">
+            <div class="graph-hero-strip route-hero route-hero-graph">
+              <div class="graph-hero-title">
+                <span class="hero-kicker">Conflict Graph</span>
+                <span class="hero-sub">Temporal lineage, dependencies &amp; active truth</span>
+              </div>
+              <div id="graph-stat-tiles" class="stat-tiles-compact" aria-label="Graph Statistics"></div>
+            </div>
             <div class="canvas-toolbar">
               <div class="toolbar-group">
                 <button id="btn-zoom-in" type="button" class="btn btn-ghost btn-xs" title="Zoom In" data-tooltip="Zoom in" aria-label="Zoom In">+</button>
@@ -201,7 +210,7 @@
 
         <!-- Route 2: #/ingest (Demo Controls + Free-Text Form + Last Result Card) -->
         <section id="view-ingest" class="route-view ingest-page hidden" data-route="/ingest">
-          <div class="page-header">
+          <div class="page-header route-hero route-hero-ingest">
             <div>
               <h2>Ingest &amp; Conflict Demo</h2>
               <p class="helper-text">Run the scripted 7-step conflicting timeline or submit free-text statements into the active namespace.</p>
@@ -309,13 +318,15 @@
 
         <!-- Route 3: #/decisions (Full Decision Audit Log + Filters) -->
         <section id="view-decisions" class="route-view decisions-page hidden" data-route="/decisions">
-          <div class="page-header">
+          <div class="page-header route-hero route-hero-decisions">
             <div>
               <h2>Decision Cards Audit Log</h2>
               <p class="helper-text">Every conflict decision, policy guard rejection, model/prompt version, latency, and failover trace.</p>
             </div>
             <span id="decision-count-badge" class="badge badge-muted">0</span>
           </div>
+
+          <div id="decisions-stat-tiles" class="stat-tiles-row" aria-label="Decision Counts"></div>
 
           <div class="filter-bar glass-bar">
             <label class="filter-field">
@@ -342,13 +353,15 @@
 
         <!-- Route 4: #/memories (Memories Table + Full Inspector Detail Panel) -->
         <section id="view-memories" class="route-view memories-page hidden" data-route="/memories">
-          <div class="page-header">
+          <div class="page-header route-hero route-hero-memories">
             <div>
               <h2>Memories Catalog</h2>
               <p class="helper-text">Structured view of stored memories across contexts, validity windows, provenance, and confidence.</p>
             </div>
             <span id="memories-count-badge" class="badge badge-muted">0 memories</span>
           </div>
+
+          <div id="memories-stat-tiles" class="stat-tiles-row" aria-label="Memory Status Counts"></div>
 
           <div class="filter-bar glass-bar">
             <label class="filter-field filter-grow">
@@ -376,12 +389,10 @@
                       <th>Value</th>
                       <th>Subject / Predicate</th>
                       <th>Status</th>
-                      <th>Valid From</th>
-                      <th>Valid To</th>
+                      <th>Validity</th>
                       <th>Context</th>
                       <th>Source</th>
-                      <th>Trust</th>
-                      <th>Conf.</th>
+                      <th>Trust / Conf</th>
                     </tr>
                   </thead>
                   <tbody id="memories-table-body"></tbody>
@@ -408,6 +419,13 @@
 
         <!-- Route 5: #/compare (MemoryMesh vs Append-Only Comparator) -->
         <section id="view-compare" class="route-view compare-view hidden" data-route="/compare">
+          <div class="page-header route-hero route-hero-compare">
+            <div>
+              <h2>Conflict-Aware vs Append-Only Comparison</h2>
+              <p class="helper-text">Contrast temporally valid, context-scoped retrieval against raw chronological text append.</p>
+            </div>
+          </div>
+
           <div class="compare-presets" role="group" aria-label="Example Compare Queries">
             <span class="label-cap">Examples:</span>
             <button id="btn-preset-current-prod" type="button" class="btn btn-secondary btn-xs">current prod</button>
@@ -432,7 +450,7 @@
           </div>
 
           <div class="compare-columns">
-            <div class="compare-col">
+            <div class="compare-col compare-col-mm">
               <div class="compare-col-head">
                 <h3>MemoryMesh (Conflict-Aware)</h3>
                 <span id="compare-mm-count" class="badge badge-coexist">0 hits</span>
@@ -441,7 +459,7 @@
               <div id="compare-mm-list" class="compare-list"></div>
             </div>
 
-            <div class="compare-col">
+            <div class="compare-col compare-col-naive">
               <div class="compare-col-head">
                 <h3 id="compare-naive-title">Append-only store (keyword retrieval, no conflict resolution)</h3>
                 <span id="compare-naive-count" class="badge badge-warn">0 hits</span>
@@ -454,7 +472,7 @@
 
         <!-- Route 6: #/results (Static Benchmark & Traceability Report) -->
         <section id="view-results" class="route-view results-page hidden" data-route="/results">
-          <div class="page-header">
+          <div class="page-header route-hero route-hero-results">
             <div>
               <h2>Evaluation Results &amp; Requirements Audit</h2>
               <p id="results-disclosure" class="helper-text">Loading historical evaluation report from static documentation...</p>
@@ -462,34 +480,15 @@
             <span id="results-frozen-meta" class="badge badge-recorded">static snapshot</span>
           </div>
 
+          <div id="results-stat-tiles" class="stat-tiles-row" aria-label="Frozen Test Scores"></div>
+
           <section class="panel glass-card">
             <div class="panel-section">
               <div class="section-head">
                 <h2>Frozen Test Set Results (eval/test.jsonl — 20 Cases, Single Shot)</h2>
+                <span class="helper-text results-caption">frozen test, 20 cases, single run</span>
               </div>
-              <div class="table-scroll-wrap">
-                <table class="results-table" aria-label="Frozen Test Results">
-                  <thead>
-                    <tr>
-                      <th>Engine / Provider</th>
-                      <th>Overall</th>
-                      <th>Macro-F1</th>
-                      <th>REPLACE (4)</th>
-                      <th>MODIFY (4)</th>
-                      <th>COEXIST (9)</th>
-                      <th>REJECT (3)</th>
-                      <th>ooo_ok</th>
-                      <th>imp_ok</th>
-                      <th>Recall@5</th>
-                      <th>Temporal</th>
-                      <th>p50 / p95 (ms)</th>
-                      <th>Execution &amp; Errors</th>
-                    </tr>
-                  </thead>
-                  <tbody id="results-frozen-tbody"></tbody>
-                </table>
-              </div>
-              <div id="results-failures-list" class="results-failures"></div>
+              <div id="results-frozen-bars" class="results-bars-list"></div>
             </div>
           </section>
 
@@ -498,7 +497,7 @@
               <div class="section-head">
                 <h2>Dev Iteration Note &amp; Run 3/4 Multi-Provider Comparison (eval/dev.jsonl — 40 Cases)</h2>
               </div>
-              <div id="results-dev-note" class="compare-summary"></div>
+              <div id="results-dev-note" class="compare-summary results-callout-card" tabindex="0"></div>
               <div class="table-scroll-wrap">
                 <table class="results-table" aria-label="Dev Split Results">
                   <thead>
@@ -525,20 +524,7 @@
               <div class="section-head">
                 <h2>Provider Availability &amp; Free-Tier Constraints (Historical Snapshot)</h2>
               </div>
-              <div class="table-scroll-wrap">
-                <table class="results-table" aria-label="Provider Availability">
-                  <thead>
-                    <tr>
-                      <th>Provider</th>
-                      <th>Model</th>
-                      <th>Snapshot Status</th>
-                      <th>Smoke Test</th>
-                      <th>Measured Notes</th>
-                    </tr>
-                  </thead>
-                  <tbody id="results-providers-tbody"></tbody>
-                </table>
-              </div>
+              <div id="results-providers-grid" class="providers-grid" aria-label="Provider Availability"></div>
             </div>
           </section>
 
@@ -562,7 +548,7 @@
                   <tbody id="results-requirements-tbody"></tbody>
                 </table>
               </div>
-              <div id="results-audit-notes" class="failover-box results-audit-callout"></div>
+              <div id="results-audit-notes" class="failover-box results-audit-callout results-callout-card" tabindex="0"></div>
             </div>
           </section>
         </section>
