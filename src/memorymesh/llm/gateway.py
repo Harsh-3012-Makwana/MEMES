@@ -35,6 +35,16 @@ from memorymesh.llm.base import (
 from memorymesh.llm.gemini_adapter import GeminiAdapter
 from memorymesh.llm.openai_compat import OpenAICompatClient
 from memorymesh.llm.prompts import escape_xml_delimiters, load_prompt
+from memorymesh.llm.replay import (
+    LLMReplayStore,
+    ReplayFixtureEntry,
+    ReplayStage,
+    canonicalize_decide_input,
+    canonicalize_extract_input,
+    compute_replay_key,
+    hydrate_candidate_ids,
+    template_candidate_ids,
+)
 from memorymesh.normalize import utc_now_iso
 from memorymesh.schemas import (
     ConflictDecisionProposal,
@@ -85,6 +95,10 @@ class LLMGateway:
         preferred_provider: str | None = None,
         allow_failover: bool = True,
         skip_decide_when_no_candidates: bool = True,
+        replay_mode: bool | None = None,
+        record_mode: bool | None = None,
+        replay_fixtures_path: Path | str | None = None,
+        replay_store: LLMReplayStore | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.gemini_adapter: ProviderAdapter = gemini_adapter or GeminiAdapter()
@@ -102,6 +116,17 @@ class LLMGateway:
         self.preferred_provider = preferred_provider
         self.allow_failover = allow_failover
         self.skip_decide_when_no_candidates = skip_decide_when_no_candidates
+        self.replay_mode = (
+            bool(self.settings.MEMORYMESH_REPLAY) if replay_mode is None else bool(replay_mode)
+        )
+        self.record_mode = (
+            bool(self.settings.MEMORYMESH_RECORD) if record_mode is None else bool(record_mode)
+        )
+        if self.replay_mode and self.record_mode:
+            raise ValueError("MEMORYMESH_REPLAY and MEMORYMESH_RECORD cannot both be True.")
+        self.replay_store = replay_store or LLMReplayStore(
+            replay_fixtures_path or self.settings.MEMORYMESH_REPLAY_FIXTURES_PATH
+        )
 
         self._rule_extractor = RuleExtractor()
         self._rule_decider = RuleDecider(engine_name="rule_fallback")
@@ -552,6 +577,54 @@ class LLMGateway:
 
         return None, provider_events
 
+    def _replay_lookup_validated(
+        self,
+        *,
+        task: ReplayStage,
+        prompt_version: str,
+        cache_key: str,
+        schema_cls: type[TModel],
+        input_summary: str,
+        ordered_candidates: list[MemoryRecord] | None = None,
+        case_id: str | None = None,
+        sequence_id: str | None = None,
+    ) -> tuple[TModel, ReplayFixtureEntry]:
+        """Load cached LLM output by hash and validate it against `schema_cls`."""
+        entry = self.replay_store.lookup(
+            cache_key,
+            stage=task,
+            prompt_version=prompt_version,
+            input_summary=input_summary,
+        )
+        raw_text = (
+            hydrate_candidate_ids(entry.raw_output, ordered_candidates)
+            if ordered_candidates
+            else entry.raw_output
+        )
+        cleaned_json = strip_json_fences(raw_text)
+        validated = schema_cls.model_validate_json(cleaned_json)
+        self._record_call(
+            CallLogEntry(
+                timestamp=utc_now_iso(),
+                run_id=self.run_id,
+                case_id=case_id,
+                sequence_id=sequence_id,
+                task=task,
+                provider=entry.provider,
+                model=entry.model,
+                prompt_version=prompt_version,
+                attempt_number=1,
+                status="replay_ok",
+                validation_status=entry.validation_status,
+                latency_ms=0,
+                token_usage=entry.token_usage,
+                cooldown_applied_seconds=0.0,
+                raw_output=raw_text,
+                error_detail=None,
+            )
+        )
+        return validated, entry
+
     def extract_with_meta(
         self,
         text: str,
@@ -563,6 +636,37 @@ class LLMGateway:
     ) -> ExtractionOutput:
         """Extract structured claim via failover chain, degrading to rule_fallback."""
         tmpl = load_prompt(self.extract_prompt_name)
+        canonical_input = canonicalize_extract_input(
+            text=text,
+            explicit_valid_from=explicit_valid_from,
+            explicit_context=explicit_context,
+        )
+        cache_key = compute_replay_key(
+            stage="extract",
+            prompt_version=tmpl.prompt_version,
+            canonical_input=canonical_input,
+        )
+        if self.replay_mode:
+            claim, entry = self._replay_lookup_validated(
+                task="extract",
+                prompt_version=tmpl.prompt_version,
+                cache_key=cache_key,
+                schema_cls=ExtractedClaim,
+                input_summary=text[:100],
+                case_id=case_id,
+                sequence_id=sequence_id,
+            )
+            return ExtractionOutput(
+                claim=claim,
+                engine="llm",
+                provider=entry.provider,
+                model_version=entry.model,
+                prompt_version=tmpl.prompt_version,
+                token_usage=dict(entry.token_usage),
+                latency_ms=0,
+                failover_notices=[],
+            )
+
         safe_input = escape_xml_delimiters(text)
         sys_msg, user_msg = tmpl.render(
             explicit_context=json.dumps(explicit_context or {}, sort_keys=True),
@@ -581,7 +685,20 @@ class LLMGateway:
         )
         cap = int(self.settings.MEMORYMESH_DAILY_LLM_CALL_CAP)
         if outcome is not None:
-            claim, cfg, _val_tag, call_lat_ms, usage, _raw = outcome
+            claim, cfg, val_tag, call_lat_ms, usage, raw_llm_output = outcome
+            if self.record_mode:
+                self.replay_store.save_entry(
+                    cache_key=cache_key,
+                    stage="extract",
+                    prompt_version=tmpl.prompt_version,
+                    provider=cfg.name,
+                    model=cfg.model,
+                    raw_output=raw_llm_output,
+                    token_usage=usage,
+                    validation_status=val_tag,
+                    input_preview=text,
+                    secrets=self._collect_known_secrets(),
+                )
             notices = self._format_failover_notices(
                 provider_events,
                 used_target=cfg.name,
@@ -659,7 +776,7 @@ class LLMGateway:
         if (
             not candidates
             and self.skip_decide_when_no_candidates
-            and has_ready_provider
+            and (has_ready_provider or self.replay_mode)
             and not self.is_daily_cap_reached()
         ):
             proposal = ConflictDecisionProposal(
@@ -682,6 +799,40 @@ class LLMGateway:
             )
 
         tmpl = load_prompt(self.decide_prompt_name)
+        canonical_input, ordered_candidates = canonicalize_decide_input(
+            raw_text=raw_text,
+            claim=claim,
+            source=source,
+            candidates=candidates,
+        )
+        cache_key = compute_replay_key(
+            stage="decide",
+            prompt_version=tmpl.prompt_version,
+            canonical_input=canonical_input,
+        )
+        if self.replay_mode:
+            proposal, entry = self._replay_lookup_validated(
+                task="decide",
+                prompt_version=tmpl.prompt_version,
+                cache_key=cache_key,
+                schema_cls=ConflictDecisionProposal,
+                input_summary=f"{claim.subject}/{claim.predicate}: {claim.object_value}",
+                ordered_candidates=ordered_candidates,
+                case_id=case_id,
+                sequence_id=sequence_id,
+            )
+            return DecisionOutput(
+                proposal=proposal,
+                engine="llm",
+                provider=entry.provider,
+                model_version=entry.model,
+                prompt_version=tmpl.prompt_version,
+                token_usage=dict(entry.token_usage),
+                latency_ms=0,
+                validation_status=entry.validation_status,
+                failover_notices=[],
+            )
+
         cand_lines: list[str] = []
         for mem in candidates:
             cand_obj = {
@@ -727,7 +878,20 @@ class LLMGateway:
         )
         cap = int(self.settings.MEMORYMESH_DAILY_LLM_CALL_CAP)
         if outcome is not None:
-            proposal, cfg, val_tag, call_lat_ms, usage, _raw = outcome
+            proposal, cfg, val_tag, call_lat_ms, usage, raw_llm_output = outcome
+            if self.record_mode:
+                self.replay_store.save_entry(
+                    cache_key=cache_key,
+                    stage="decide",
+                    prompt_version=tmpl.prompt_version,
+                    provider=cfg.name,
+                    model=cfg.model,
+                    raw_output=template_candidate_ids(raw_llm_output, ordered_candidates),
+                    token_usage=usage,
+                    validation_status=val_tag,
+                    input_preview=claim.normalized_claim,
+                    secrets=self._collect_known_secrets(),
+                )
             notices = self._format_failover_notices(
                 provider_events,
                 used_target=cfg.name,

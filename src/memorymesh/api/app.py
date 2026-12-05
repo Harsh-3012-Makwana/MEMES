@@ -34,6 +34,7 @@ from memorymesh.demo import (
 from memorymesh.engine.pipeline import MemoryPipeline
 from memorymesh.engine.retrieval import MemoryRetriever
 from memorymesh.llm.gateway import LLMGateway
+from memorymesh.llm.replay import ReplayCacheMissError
 from memorymesh.schemas import (
     DecisionsListResponse,
     DemoResetRequest,
@@ -470,6 +471,20 @@ def create_app(
             ),
         )
 
+    @application.exception_handler(ReplayCacheMissError)
+    async def handle_replay_cache_miss(
+        request: Request,
+        exc: ReplayCacheMissError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=_error_payload(
+                code="replay_cache_miss",
+                message=str(exc),
+                request_id=_extract_request_id(request),
+            ),
+        )
+
     @application.exception_handler(Exception)
     async def handle_unexpected_error(
         request: Request,
@@ -548,6 +563,8 @@ def create_app(
                 "environment": resolved_settings.MEMORYMESH_ENV,
                 "demo_endpoints_enabled": resolved_settings.MEMORYMESH_ENABLE_DEMO_ENDPOINTS,
                 "api_docs_enabled": resolved_settings.MEMORYMESH_ENABLE_API_DOCS,
+                "replay_mode": resolved_settings.MEMORYMESH_REPLAY,
+                "record_mode": resolved_settings.MEMORYMESH_RECORD,
                 "daily_llm_usage": {
                     "utc_day": utc_day,
                     "calls_used": used_calls,
@@ -688,7 +705,7 @@ def create_app(
             settings=resolved_settings,
             gateway=active_gateway,
             namespace=req_body.namespace,
-            use_recorded=req_body.use_recorded,
+            use_recorded=False if resolved_settings.MEMORYMESH_REPLAY else req_body.use_recorded,
             reset=req_body.reset,
             recorded_path=recorded_demo_path,
         )

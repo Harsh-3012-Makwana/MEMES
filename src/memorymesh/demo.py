@@ -450,7 +450,7 @@ def seed_demo_scenario(
         if reset:
             store.reset_namespace(namespace=namespace)
 
-        if use_recorded and cache_file.exists():
+        if use_recorded and not gateway.replay_mode and cache_file.exists():
             try:
                 recorded = RecordedDemoRun.model_validate_json(
                     cache_file.read_text(encoding="utf-8")
@@ -526,6 +526,14 @@ def seed_demo_scenario(
                 )
             )
             step_results.append(DemoSeedStepResult(step=spec.step, title=spec.title, response=resp))
+
+        if gateway.replay_mode:
+            return DemoSeedResponse(
+                namespace=namespace,
+                mode_label="replay mode (fixture cache)",
+                recorded_run=True,
+                steps=step_results,
+            )
 
         if _all_steps_passed_live_llm(step_results, captured_payloads):
             cache_file.parent.mkdir(parents=True, exist_ok=True)

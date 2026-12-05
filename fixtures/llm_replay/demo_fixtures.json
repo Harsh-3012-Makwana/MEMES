@@ -1,0 +1,181 @@
+{
+  "schema_version": 1,
+  "entries": {
+    "03fb27dc4ca34d0aaf7a6558bfc082ad21b5a426051983c2c1a74bc59ba8f440": {
+      "cache_key": "03fb27dc4ca34d0aaf7a6558bfc082ad21b5a426051983c2c1a74bc59ba8f440",
+      "stage": "decide",
+      "prompt_version": "decide_v2",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "raw_output": "{\n  \"decision\": \"REPLACE\",\n  \"target_memory_ids\": [\"__CAND_0__\"],\n  \"relation_type\": \"SUPERSEDES\",\n  \"reason\": \"Python 3.12 replaces Python 3.10 for api_service in the production environment.\",\n  \"confidence\": 0.98,\n  \"is_novel\": false,\n  \"proposed_valid_from\": \"2026-06-01T00:00:00Z\",\n  \"dependency_targets\": []\n}",
+      "token_usage": {
+        "input_tokens": 3195,
+        "output_tokens": 135,
+        "total_tokens": 3330
+      },
+      "validation_status": "valid",
+      "recorded_at": "2026-12-05T11:06:09Z",
+      "input_preview": "api_service's python_version is Python 3.12 as of June 2026, upgraded from Python 3.10 in production."
+    },
+    "089a34c1389b78807df5b5db5dfde994fa9f8ed921bd1e2235e0a11a36969610": {
+      "cache_key": "089a34c1389b78807df5b5db5dfde994fa9f8ed921bd1e2235e0a11a36969610",
+      "stage": "extract",
+      "prompt_version": "extract_v1",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "raw_output": "{\"subject\": \"api_service\", \"predicate\": \"python_version\", \"object_value\": \"Python 3.9\", \"normalized_claim\": \"api_service used Python 3.9 in production starting February 2024.\", \"context_tags\": {\"env\": \"prod\"}, \"valid_from_text\": \"2024-02-01T00:00:00Z\", \"valid_to_text\": null, \"date_precision\": \"exact\", \"depends_on_subjects\": [], \"extraction_confidence\": 0.98, \"is_negation_or_retirement\": false}",
+      "token_usage": {
+        "input_tokens": 897,
+        "output_tokens": 141,
+        "total_tokens": 1038
+      },
+      "validation_status": "valid",
+      "recorded_at": "2026-12-05T11:06:22Z",
+      "input_preview": "In February 2024, api_service's python_version was Python 3.9 in production."
+    },
+    "239b633bc168394b458cb0f2da51293a4c24df0a265e2e3ed28b30638b0a723e": {
+      "cache_key": "239b633bc168394b458cb0f2da51293a4c24df0a265e2e3ed28b30638b0a723e",
+      "stage": "decide",
+      "prompt_version": "decide_v2",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "raw_output": "{\n  \"decision\": \"COEXIST\",\n  \"target_memory_ids\": [\"__CAND_1__\"],\n  \"relation_type\": \"COEXISTS_WITH\",\n  \"reason\": \"The incoming claim specifies api_service using Python 3.13 in the sandbox environment, whereas the candidate memory refers to the prod environment, so they coexist in different contexts.\",\n  \"confidence\": 0.95,\n  \"is_novel\": false,\n  \"proposed_valid_from\": \"2026-07-01T00:00:00Z\",\n  \"dependency_targets\": []\n}",
+      "token_usage": {
+        "input_tokens": 3312,
+        "output_tokens": 150,
+        "total_tokens": 3462
+      },
+      "validation_status": "valid",
+      "recorded_at": "2026-12-05T11:06:16Z",
+      "input_preview": "api_service uses Python 3.13 in the sandbox environment."
+    },
+    "248551ca8bd194ab3fde9e2d63aa581e4daf83a2497c87e2ad7c3dd002c8492c": {
+      "cache_key": "248551ca8bd194ab3fde9e2d63aa581e4daf83a2497c87e2ad7c3dd002c8492c",
+      "stage": "extract",
+      "prompt_version": "extract_v1",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "raw_output": "{\"subject\":\"api_service\",\"predicate\":\"python_version\",\"object_value\":\"Python 3.10\",\"normalized_claim\":\"api_service uses Python 3.10 in production.\",\"context_tags\":{\"env\":\"prod\"},\"valid_from_text\":\"2025-01-15T00:00:00Z\",\"valid_to_text\":null,\"date_precision\":\"exact\",\"depends_on_subjects\":[],\"extraction_confidence\":0.96,\"is_negation_or_retirement\":false}",
+      "token_usage": {
+        "input_tokens": 878,
+        "output_tokens": 215,
+        "total_tokens": 1093
+      },
+      "validation_status": "valid",
+      "recorded_at": "2026-12-05T11:06:01Z",
+      "input_preview": "In January 2025, api_service's python_version is Python 3.10 in production."
+    },
+    "43709b4ce1d7bac26671de4e9613b6bdd943235b4a7e88c94575adf4aca0dba1": {
+      "cache_key": "43709b4ce1d7bac26671de4e9613b6bdd943235b4a7e88c94575adf4aca0dba1",
+      "stage": "decide",
+      "prompt_version": "decide_v2",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "raw_output": "{\n  \"decision\": \"REJECT\",\n  \"target_memory_ids\": [\"__CAND_2__\"],\n  \"relation_type\": \"SUPPORTS\",\n  \"reason\": \"The incoming claim is an outdated historical note restating a version of api_service (Python 3.10) that was already active in the past and superseded by Python 3.12 in production.\",\n  \"confidence\": 0.95,\n  \"is_novel\": false,\n  \"proposed_valid_from\": null,\n  \"dependency_targets\": []\n}",
+      "token_usage": {
+        "input_tokens": 3561,
+        "output_tokens": 134,
+        "total_tokens": 3695
+      },
+      "validation_status": "valid",
+      "recorded_at": "2026-12-05T11:06:38Z",
+      "input_preview": "api_service uses Python 3.10 in production."
+    },
+    "4fc1bd6310765f7fe5dd1b531a4049592975eeb3d3f3f841f8a25db6d22acdc8": {
+      "cache_key": "4fc1bd6310765f7fe5dd1b531a4049592975eeb3d3f3f841f8a25db6d22acdc8",
+      "stage": "extract",
+      "prompt_version": "extract_v1",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "raw_output": "{\n  \"subject\": \"api_service\",\n  \"predicate\": \"python_version\",\n  \"object_value\": \"Python 3.10\",\n  \"normalized_claim\": \"api_service uses Python 3.10 in production.\",\n  \"context_tags\": {\n    \"env\": \"prod\"\n  },\n  \"valid_from_text\": \"2026-10-01T00:00:00Z\",\n  \"valid_to_text\": null,\n  \"date_precision\": \"exact\",\n  \"depends_on_subjects\": [],\n  \"extraction_confidence\": 0.98,\n  \"is_negation_or_retirement\": false\n}",
+      "token_usage": {
+        "input_tokens": 890,
+        "output_tokens": 166,
+        "total_tokens": 1056
+      },
+      "validation_status": "valid",
+      "recorded_at": "2026-12-05T11:06:31Z",
+      "input_preview": "api_service's python_version is Python 3.10 in production."
+    },
+    "6cdf9a9ca82d4b5cb5ae761b81bb11e29c80c25664eedd5e40d6d2ffab3f9e0d": {
+      "cache_key": "6cdf9a9ca82d4b5cb5ae761b81bb11e29c80c25664eedd5e40d6d2ffab3f9e0d",
+      "stage": "extract",
+      "prompt_version": "extract_v1",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "raw_output": "{\"subject\": \"api_service\", \"predicate\": \"python_version\", \"object_value\": \"Python 3.13\", \"normalized_claim\": \"api_service uses Python 3.13 in the sandbox environment.\", \"context_tags\": {\"env\": \"sandbox\"}, \"valid_from_text\": \"2026-07-01T00:00:00Z\", \"valid_to_text\": null, \"date_precision\": \"exact\", \"depends_on_subjects\": [], \"extraction_confidence\": 0.98, \"is_negation_or_retirement\": false}",
+      "token_usage": {
+        "input_tokens": 893,
+        "output_tokens": 138,
+        "total_tokens": 1031
+      },
+      "validation_status": "valid",
+      "recorded_at": "2026-12-05T11:06:14Z",
+      "input_preview": "In the sandbox environment, api_service's python_version is Python 3.13."
+    },
+    "76e9c075277a5fcb53c039bddca8c265f99eed02f542d44641b9d81e2111758c": {
+      "cache_key": "76e9c075277a5fcb53c039bddca8c265f99eed02f542d44641b9d81e2111758c",
+      "stage": "decide",
+      "prompt_version": "decide_v2",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "raw_output": "{\"decision\":\"COEXIST\",\"target_memory_ids\":[\"__CAND_0__\"],\"relation_type\":\"DEPENDS_ON\",\"reason\":\"build_worker declares a dependency on api_service in the same prod environment, linking to the existing api_service memory.\",\"confidence\":0.96,\"is_novel\":false,\"proposed_valid_from\":null,\"dependency_targets\":[\"__CAND_0__\"]}",
+      "token_usage": {
+        "input_tokens": 2869,
+        "output_tokens": 147,
+        "total_tokens": 3016
+      },
+      "validation_status": "valid",
+      "recorded_at": "2026-12-05T11:06:02Z",
+      "input_preview": "build_worker depends on api_service in production."
+    },
+    "85f4040ef8e00588a8b44f02f1fc338c8a4e8f21e0f99bb88a12ea287d34c818": {
+      "cache_key": "85f4040ef8e00588a8b44f02f1fc338c8a4e8f21e0f99bb88a12ea287d34c818",
+      "stage": "decide",
+      "prompt_version": "decide_v2",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "raw_output": "{\n  \"decision\": \"COEXIST\",\n  \"target_memory_ids\": [\"__CAND_1__\"],\n  \"relation_type\": \"COEXISTS_WITH\",\n  \"reason\": \"The incoming claim describes a historical record from February 2024 (archival backfill), which is earlier than the existing active production memory starting in June 2026, so they coexist as an out-of-order historical timeline.\",\n  \"confidence\": 0.95,\n  \"is_novel\": false,\n  \"proposed_valid_from\": \"2024-02-01T00:00:00Z\",\n  \"dependency_targets\": []\n}",
+      "token_usage": {
+        "input_tokens": 3436,
+        "output_tokens": 165,
+        "total_tokens": 3601
+      },
+      "validation_status": "valid",
+      "recorded_at": "2026-12-05T11:06:27Z",
+      "input_preview": "api_service used Python 3.9 in production starting February 2024."
+    },
+    "91b208ff38a227425d5fc555aa1ac2bec8386f3c29a1b0a7b1fec8c14d4106c7": {
+      "cache_key": "91b208ff38a227425d5fc555aa1ac2bec8386f3c29a1b0a7b1fec8c14d4106c7",
+      "stage": "extract",
+      "prompt_version": "extract_v1",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "raw_output": "{\"subject\":\"api_service\",\"predicate\":\"python_version\",\"object_value\":\"Python 3.12\",\"normalized_claim\":\"api_service's python_version is Python 3.12 as of June 2026, upgraded from Python 3.10 in production.\",\"context_tags\":{\"env\":\"prod\"},\"valid_from_text\":\"2026-06-01T00:00:00Z\",\"valid_to_text\":null,\"date_precision\":\"exact\",\"depends_on_subjects\":[],\"extraction_confidence\":0.96,\"is_negation_or_retirement\":false}",
+      "token_usage": {
+        "input_tokens": 887,
+        "output_tokens": 228,
+        "total_tokens": 1115
+      },
+      "validation_status": "valid",
+      "recorded_at": "2026-12-05T11:06:04Z",
+      "input_preview": "As of June 2026, api_service's python_version is Python 3.12, upgraded from Python 3.10 in production."
+    },
+    "bafd780bb65253d8211876c343fd3b1066fc4800a7c9d43422878a3f3d8dba09": {
+      "cache_key": "bafd780bb65253d8211876c343fd3b1066fc4800a7c9d43422878a3f3d8dba09",
+      "stage": "extract",
+      "prompt_version": "extract_v1",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "raw_output": "{\"subject\":\"build_worker\",\"predicate\":\"depends_on\",\"object_value\":\"api_service\",\"normalized_claim\":\"build_worker depends on api_service in production.\",\"context_tags\":{\"env\":\"prod\"},\"valid_from_text\":\"2025-02-01T00:00:00Z\",\"valid_to_text\":null,\"date_precision\":\"exact\",\"depends_on_subjects\":[\"api_service\"],\"extraction_confidence\":0.98,\"is_negation_or_retirement\":false}",
+      "token_usage": {
+        "input_tokens": 867,
+        "output_tokens": 208,
+        "total_tokens": 1075
+      },
+      "validation_status": "valid",
+      "recorded_at": "2026-12-05T11:06:02Z",
+      "input_preview": "build_worker depends on api_service in production."
+    }
+  }
+}

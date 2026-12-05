@@ -6,7 +6,7 @@ import os
 from functools import lru_cache
 from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, BaseModel, BeforeValidator, Field, SecretStr
+from pydantic import AliasChoices, BaseModel, BeforeValidator, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high"]
@@ -124,6 +124,9 @@ class Settings(BaseSettings):
     MEMORYMESH_DECIDE_PROMPT_NAME: str = "decide_v2"
     MEMORYMESH_RUNS_DIR: str = "runs"
     MEMORYMESH_DAILY_LLM_CALL_CAP: int = Field(default=500, ge=1, le=100000)
+    MEMORYMESH_REPLAY: bool = False
+    MEMORYMESH_RECORD: bool = False
+    MEMORYMESH_REPLAY_FIXTURES_PATH: str = "fixtures/llm_replay/demo_fixtures.json"
 
     # API surface, rate limits & demo gating (security defaults: off)
     MEMORYMESH_ENABLE_DEMO_ENDPOINTS: bool = False
@@ -251,6 +254,12 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("GITHUB_REASONING_EFFORT", "GITHUB_MODELS_REASONING_EFFORT"),
     )
+
+    @model_validator(mode="after")
+    def _validate_replay_modes(self) -> Settings:
+        if self.MEMORYMESH_REPLAY and self.MEMORYMESH_RECORD:
+            raise ValueError("MEMORYMESH_REPLAY and MEMORYMESH_RECORD cannot both be True.")
+        return self
 
     def get_secret_value(self, env_var: str) -> str | None:
         """Return raw API key value without logging or exposing `.env`."""
