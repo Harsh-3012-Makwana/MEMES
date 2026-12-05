@@ -6,9 +6,9 @@ This file separates **(1) AI tools used during software development** from **(2)
 
 ## 1. AI Coding Workflow & Development Tools
 
-- **Coding Assistant Tools Used**:
-  - **Google Antigravity** (`AGENTS.md` project guardrails and `docs/reference/How_to_Use_20_Layer_Playbook_in_Antigravity.txt` workflow)
-  - **Claude** (Anthropic)
+- **Coding Assistant Tools Used (Free Tier Only)**:
+  - **Google Antigravity** *(free tier)* (`AGENTS.md` project guardrails and `docs/reference/How_to_Use_20_Layer_Playbook_in_Antigravity.txt` workflow)
+  - **Claude** (Anthropic, *free tier — not a paid plan*)
 - **Specific Model / Version Details**: `TODO: Add exact model versions used across sessions if required by submission guidelines.`
 - **Scope of AI Assistance in Repository Artifacts**:
   - Scaffolding, refactoring, and writing modules across `src/memorymesh/`, `frontend/`, `eval/`, `tests/`, and documentation (`README.md`, `DEPLOY.md`, `docs/`), bounded by the rules in [AGENTS.md](AGENTS.md) (plan-before-code, no unverified model names or synthetic benchmark numbers, no edits to frozen evaluation labels/prompts/policy logic after `pre-test-freeze`).
