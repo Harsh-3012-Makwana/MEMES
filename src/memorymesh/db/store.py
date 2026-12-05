@@ -16,6 +16,7 @@ from typing import Any, Concatenate, cast
 from memorymesh.normalize import (
     build_fts_match_query,
     context_relation,
+    expand_predicate_search_tokens,
     is_valid_at,
     normalize_context_tags,
     parse_utc_datetime,
@@ -397,7 +398,7 @@ class MemoryStore:
                 rec = self._row_to_memory(row)
                 seen[rec.id] = rec
 
-        tokens = tokenize_for_fts(query_text)
+        tokens = expand_predicate_search_tokens(tokenize_for_fts(query_text), query_text)
         fts_query = build_fts_match_query(tokens)
         if fts_query and len(seen) < limit:
             fts_rows = self._conn.execute(
@@ -662,7 +663,7 @@ class MemoryStore:
     ) -> list[QueryResultItem]:
         """Query memories filtered deterministically by temporal mode and context."""
         norm_ctx = normalize_context_tags(context_tags)
-        tokens = tokenize_for_fts(query_text)
+        tokens = expand_predicate_search_tokens(tokenize_for_fts(query_text), query_text)
         fts_query = build_fts_match_query(tokens)
 
         scored_rows: list[tuple[sqlite3.Row, float]] = []

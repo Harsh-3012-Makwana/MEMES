@@ -90,6 +90,19 @@ _STOPWORDS = {
 }
 
 
+# Deliberate, limited synonym list for common predicate-name drift across extractors
+# (e.g., residence / lives_in -> location). Unknown predicates stay unchanged.
+_PREDICATE_ALIASES: dict[str, str] = {
+    "residence": "location",
+    "lives_in": "location",
+    "home_city": "location",
+    "city": "location",
+    "based_in": "location",
+    "current_location": "location",
+    "living_in": "location",
+}
+
+
 def utc_now_iso() -> str:
     """Return current UTC timestamp formatted consistently as ISO-8601 Z."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -99,6 +112,12 @@ def canonical_key(text: str) -> str:
     """Normalize an entity or predicate string into a stable snake_case key."""
     cleaned = _NON_ALNUM_RE.sub("_", text.strip().lower()).strip("_")
     return cleaned or "unknown"
+
+
+def canonical_predicate(text: str) -> str:
+    """Normalize a predicate string and map known synonyms to canonical keys."""
+    key = canonical_key(text)
+    return _PREDICATE_ALIASES.get(key, key)
 
 
 def normalize_claim_text(text: str) -> str:
@@ -126,6 +145,27 @@ def build_fts_match_query(tokens: list[str]) -> str | None:
     if not safe_terms:
         return None
     return " OR ".join(safe_terms)
+
+
+def expand_predicate_search_tokens(tokens: list[str], raw_text: str = "") -> list[str]:
+    """Append canonical predicate targets when query tokens/phrases match an alias."""
+    expanded = list(tokens)
+    seen = set(tokens)
+    for tok in tokens:
+        mapped = _PREDICATE_ALIASES.get(tok)
+        if mapped and mapped not in seen:
+            seen.add(mapped)
+            expanded.append(mapped)
+
+    if raw_text:
+        all_tokens = tokenize_for_fts(raw_text, drop_stopwords=False)
+        for idx in range(len(all_tokens) - 1):
+            bigram = f"{all_tokens[idx]}_{all_tokens[idx + 1]}"
+            mapped = _PREDICATE_ALIASES.get(bigram)
+            if mapped and mapped not in seen:
+                seen.add(mapped)
+                expanded.append(mapped)
+    return expanded
 
 
 def normalize_context_tags(tags: dict[str, str] | None) -> dict[str, str]:

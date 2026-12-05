@@ -8,6 +8,7 @@ MemoryMesh is a conflict-aware memory engine for AI agents. Instead of blindly a
 > - **REJECT conflict provenance**: `resolve_decision()` (`policy.py`) now records `conflicting_memory_ids` and a one-line `conflict_reason` on `decision_events` (idempotent SQLite migration in `store.py` + `schema.sql`) when a rejected claim conflicts with an active memory (same subject/predicate, non-disjoint context, differing value).
 > - **Plain-text UI `"Conflicts with"` surfacing**: Displayed on Decision Cards (`#/decisions`), Last Ingest Result (`#/ingest`, with `"View in graph"` jumping to the conflicting active node), and Node Inspector / Memories detail panels.
 > - **7th scripted demo step**: Added medium-trust (`0.50`) claim `"api_service's python_version is Python 3.10 in production."` after the Python 3.12 replace (Steps 1–6 unchanged).
+> - **Predicate alias normalization *(added after the frozen test run (this commit))***: `canonical_predicate()` (`src/memorymesh/normalize.py`) maps a deliberate limited list of location synonyms (`residence`, `lives_in`, `home_city`, `city`, `based_in`, `current_location`, `living_in` -> `location`) across ingestion, candidate lookup, policy backfill, and retrieval.
 
 ## Setup (Windows / Cross-Platform via `uv`)
 
@@ -49,6 +50,12 @@ uv run python -m pytest -v
 > **Windows Environment Notes**:
 > - `uv run python -m pytest -v` requires running outside restricted terminal sandboxes so Starlette `TestClient` loopback sockets can bind inside `tests/integration/test_api.py`.
 > - On hosts with strict Windows Application Control policies, `mypy`'s compiled `.pyd` binaries may be blocked (`ImportError: DLL load failed ... Application Control policy`).
+
+## Known Limitations
+
+- **Attribute / predicate drift *(added after the frozen test run (this commit))***: predicate synonyms handled via a small alias table; other attribute drift can still prevent linking.
+- **Explicit end-date hints**: `ExtractedClaim.valid_to_text` is not automatically closed upfront; intervals close on `REPLACE`, `MODIFY`, or out-of-order backfill.
+- **Lexical retrieval**: candidate lookup and retrieval use normalized `subject_key` + SQLite `FTS5` without vector embeddings (`Recall@5` exceeded `0.90` on `dev`).
 
 ## Third-Party Technologies, SDKs, Providers & Disclosures
 

@@ -453,6 +453,31 @@
     }
   }
 
+  const HISTORY_BACKFILL_TOOLTIP =
+    "COEXIST = stored alongside the current truth without replacing it. The memory's status is SUPERSEDED because its time interval is closed.";
+  const HISTORY_INSPECTOR_NOTE =
+    "Historical backfill: arrived after newer facts; interval closed at the earliest later version.";
+
+  function isHistoricalBackfillEvent(ev) {
+    return Boolean(ev && ev.validation_status === "policy_out_of_order_historical");
+  }
+
+  function resolveResultingMemory(ev, directMemory) {
+    if (!ev || !ev.resulting_memory_id) return null;
+    if (directMemory && directMemory.id === ev.resulting_memory_id) return directMemory;
+    return (state.graph.nodes || []).find((n) => n.id === ev.resulting_memory_id) || null;
+  }
+
+  function getClosedAtInfo(ev, directMemory) {
+    if (!isHistoricalBackfillEvent(ev)) return null;
+    const mem = resolveResultingMemory(ev, directMemory);
+    if (!mem || !mem.valid_to) return null;
+    return {
+      text: `Closed at ${shortDate(mem.valid_to)}`,
+      title: `Closed at ${mem.valid_to}`,
+    };
+  }
+
   /* ── Shared Last Ingest Result & Floating Graph Card ── */
   function formatConflictLine(ev) {
     if (!ev) return "";
@@ -470,11 +495,18 @@
     const viewBtn = el("btn-last-view-graph");
     if (!emptyEl || !bodyEl || !viewBtn) return;
 
+    const historyBadge = el("last-result-history");
+    const closedEl = el("last-result-closed");
     const entry = state.lastIngestResp;
     if (!entry || !entry.resp || !entry.resp.decision_event) {
       emptyEl.classList.remove("hidden");
       bodyEl.classList.add("hidden");
       viewBtn.classList.add("hidden");
+      if (historyBadge) historyBadge.classList.add("hidden");
+      if (closedEl) {
+        closedEl.textContent = "";
+        closedEl.classList.add("hidden");
+      }
       const conflictEl = el("last-result-conflict");
       if (conflictEl) {
         conflictEl.textContent = "";
@@ -493,6 +525,13 @@
     const decBadge = el("last-result-decision");
     decBadge.className = decisionBadgeClass(ev.decision);
     decBadge.textContent = ev.decision;
+
+    const isBackfill = isHistoricalBackfillEvent(ev);
+    if (historyBadge) {
+      historyBadge.textContent = "stored as history";
+      historyBadge.title = HISTORY_BACKFILL_TOOLTIP;
+      historyBadge.classList.toggle("hidden", !isBackfill);
+    }
 
     const modeBadge = el("last-result-mode");
     const showcaseEvent =
@@ -516,6 +555,13 @@
 
     el("last-result-claim").textContent = ev.input_text;
     el("last-result-reason").textContent = ev.reason;
+
+    if (closedEl) {
+      const closedInfo = getClosedAtInfo(ev, resp.memory);
+      closedEl.textContent = closedInfo ? closedInfo.text : "";
+      closedEl.title = closedInfo ? closedInfo.title : "";
+      closedEl.classList.toggle("hidden", !closedInfo);
+    }
 
     const conflictEl = el("last-result-conflict");
     if (conflictEl) {
@@ -570,7 +616,22 @@
     badge.className = decisionBadgeClass(ev.decision);
     badge.textContent = ev.decision;
 
+    const incHistory = el("incoming-history-badge");
+    if (incHistory) {
+      incHistory.textContent = "stored as history";
+      incHistory.title = HISTORY_BACKFILL_TOOLTIP;
+      incHistory.classList.toggle("hidden", !isHistoricalBackfillEvent(ev));
+    }
+
     el("incoming-claim-text").textContent = ev.input_text;
+
+    const incClosed = el("incoming-closed-line");
+    if (incClosed) {
+      const closedInfo = getClosedAtInfo(ev, ingestResp.memory);
+      incClosed.textContent = closedInfo ? closedInfo.text : "";
+      incClosed.title = closedInfo ? closedInfo.title : "";
+      incClosed.classList.toggle("hidden", !closedInfo);
+    }
 
     const metaRow = el("incoming-meta-row");
     clearNode(metaRow);
@@ -809,8 +870,8 @@
     if (visibleNodes.length === 0) return pos;
 
     const sortedNodes = [...visibleNodes].sort(compareMemoriesChronological);
-    const colGap = NODE_W + 124;
-    const rowGap = NODE_H + 74;
+    const colGap = NODE_W + 136;
+    const rowGap = NODE_H + 80;
     const startX = 190;
     const startY = 120;
 
@@ -846,29 +907,162 @@
     return pos;
   }
 
-  function buildEdgeCurve(srcPos, dstPos, pairIndex, pairTotal) {
+  function evalQuadPoint(p0, ctrl, p1, t) {
+    const u = 1 - t;
+    return {
+      x: u * u * p0.x + 2 * u * t * ctrl.x + t * t * p1.x,
+      y: u * u * p0.y + 2 * u * t * ctrl.y + t * t * p1.y,
+    };
+  }
+
+  function pointInsideRect(pt, center, halfW, halfH) {
+    return Math.abs(pt.x - center.x) <= halfW && Math.abs(pt.y - center.y) <= halfH;
+  }
+
+  function clipQuadToNodeBorders(srcPos, ctrl, dstPos) {
+    const srcHalfW = NODE_W / 2 + 2;
+    const srcHalfH = NODE_H / 2 + 2;
+    const dstHalfW = NODE_W / 2 + 6;
+    const dstHalfH = NODE_H / 2 + 6;
+
+    // Locate exit t0 from source border
+    let lo = 0;
+    let hi = 0.5;
+    for (let i = 0; i < 14; i += 1) {
+      const mid = (lo + hi) / 2;
+      if (pointInsideRect(evalQuadPoint(srcPos, ctrl, dstPos, mid), srcPos, srcHalfW, srcHalfH)) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    const t0 = hi;
+
+    // Locate entry t1 outside destination border (so arrowhead stays clear of node card)
+    lo = 0.5;
+    hi = 1;
+    for (let i = 0; i < 14; i += 1) {
+      const mid = (lo + hi) / 2;
+      if (pointInsideRect(evalQuadPoint(srcPos, ctrl, dstPos, mid), dstPos, dstHalfW, dstHalfH)) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    const t1 = lo;
+
+    if (t1 <= t0 + 0.05) {
+      const mid = evalQuadPoint(srcPos, ctrl, dstPos, 0.5);
+      return {
+        d: `M ${srcPos.x} ${srcPos.y} Q ${ctrl.x} ${ctrl.y} ${dstPos.x} ${dstPos.y}`,
+        lx: mid.x,
+        ly: mid.y,
+      };
+    }
+
+    const q0 = evalQuadPoint(srcPos, ctrl, dstPos, t0);
+    const q1 = evalQuadPoint(srcPos, ctrl, dstPos, t1);
+    const dx0 = 2 * ((1 - t0) * (ctrl.x - srcPos.x) + t0 * (dstPos.x - ctrl.x));
+    const dy0 = 2 * ((1 - t0) * (ctrl.y - srcPos.y) + t0 * (dstPos.y - ctrl.y));
+    const dt = t1 - t0;
+    const subCx = q0.x + 0.5 * dt * dx0;
+    const subCy = q0.y + 0.5 * dt * dy0;
+    const labelPt = evalQuadPoint(srcPos, ctrl, dstPos, (t0 + t1) / 2);
+    return {
+      d: `M ${q0.x.toFixed(1)} ${q0.y.toFixed(1)} Q ${subCx.toFixed(1)} ${subCy.toFixed(1)} ${q1.x.toFixed(1)} ${q1.y.toFixed(1)}`,
+      lx: labelPt.x,
+      ly: labelPt.y,
+    };
+  }
+
+  function curveHitsOtherNode(srcPos, ctrl, dstPos, nodeBoxes, srcId, dstId) {
+    if (!Array.isArray(nodeBoxes) || nodeBoxes.length === 0) return false;
+    for (let step = 2; step <= 22; step += 1) {
+      const pt = evalQuadPoint(srcPos, ctrl, dstPos, step / 24);
+      for (const box of nodeBoxes) {
+        if (box.id === srcId || box.id === dstId) continue;
+        if (pointInsideRect(pt, box, NODE_W / 2 + 12, NODE_H / 2 + 16)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function labelOverlapsAny(lx, ly, lblW, placedLabels, nodeBoxes, srcId, dstId) {
+    for (const o of placedLabels || []) {
+      if (Math.abs(lx - o.lx) < (lblW + o.w) / 2 + 10 && Math.abs(ly - o.ly) < 23) {
+        return true;
+      }
+    }
+    for (const box of nodeBoxes || []) {
+      if (box.id === srcId || box.id === dstId) continue;
+      if (Math.abs(lx - box.x) < NODE_W / 2 + lblW / 2 + 8 && Math.abs(ly - box.y) < NODE_H / 2 + 14) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function buildEdgeCurve(
+    srcPos,
+    dstPos,
+    pairIndex,
+    pairTotal,
+    { nodeBoxes = [], srcId = "", dstId = "", lblW = 70, placedLabels = [] } = {}
+  ) {
     const dx = dstPos.x - srcPos.x;
     const dy = dstPos.y - srcPos.y;
     const dist = Math.hypot(dx, dy) || 1;
-    // Canonicalize normal sign so opposite-direction edges (A->B vs B->A) bend apart cleanly
+    // Canonicalize normal sign so opposite-direction edges (A->B vs B->A) bend apart symmetrically
     const flipNorm = srcPos.x > dstPos.x || (srcPos.x === dstPos.x && srcPos.y > dstPos.y);
     const normSign = flipNorm ? -1 : 1;
     const nx = normSign * (-dy / dist);
     const ny = normSign * (dx / dist);
-    const offsetStep = pairTotal > 1 ? (pairIndex - (pairTotal - 1) / 2) * 68 : 0;
-    const curveLift = pairTotal > 1 ? offsetStep : Math.min(24, dist * 0.06);
 
-    const sx = srcPos.x;
-    const sy = srcPos.y;
-    const tx = dstPos.x;
-    const ty = dstPos.y;
-    const cx = (sx + tx) / 2 + nx * curveLift;
-    const cy = (sy + ty) / 2 + ny * curveLift;
-    return {
-      d: `M ${sx} ${sy} Q ${cx} ${cy} ${tx} ${ty}`,
-      lx: 0.25 * sx + 0.5 * cx + 0.25 * tx,
-      ly: 0.25 * sy + 0.5 * cy + 0.25 * ty,
+    const baseLift =
+      pairTotal > 1
+        ? (pairIndex - (pairTotal - 1) / 2) * 96
+        : -Math.min(28, Math.max(18, dist * 0.06));
+
+    const candidates = [baseLift];
+    if (pairTotal === 1) {
+      candidates.push(28, -195, 195, -240, 240, -290, 290, -340, 340);
+    } else {
+      candidates.push(
+        baseLift < 0 ? baseLift - 48 : baseLift + 48,
+        baseLift < 0 ? baseLift - 96 : baseLift + 96,
+        -195,
+        195,
+        -245,
+        245,
+        -300,
+        300
+      );
+    }
+
+    let chosenLift = baseLift;
+    for (const lift of candidates) {
+      const candCtrl = {
+        x: (srcPos.x + dstPos.x) / 2 + nx * lift,
+        y: (srcPos.y + dstPos.y) / 2 + ny * lift,
+      };
+      if (curveHitsOtherNode(srcPos, candCtrl, dstPos, nodeBoxes, srcId, dstId)) continue;
+      const midPt = evalQuadPoint(srcPos, candCtrl, dstPos, 0.5);
+      if (labelOverlapsAny(midPt.x, midPt.y, lblW, placedLabels, nodeBoxes, srcId, dstId)) continue;
+      chosenLift = lift;
+      break;
+    }
+
+    const ctrl = {
+      x: (srcPos.x + dstPos.x) / 2 + nx * chosenLift,
+      y: (srcPos.y + dstPos.y) / 2 + ny * chosenLift,
     };
+    const geom = clipQuadToNodeBorders(srcPos, ctrl, dstPos);
+    if (placedLabels) {
+      placedLabels.push({ lx: geom.lx, ly: geom.ly, w: lblW });
+    }
+    return geom;
   }
 
   function createStatTile(label, value, accentClass, subText) {
@@ -985,19 +1179,19 @@
     defs.appendChild(edgeGrad);
 
     const markerSpecs = [
-      ["arrow-TIMELINE_ORDER", state.theme === "vivid" ? "#00D6A3" : "#56CCF2"],
-      ["arrow-SUPERSEDES", "#E8B4DA"],
-      ["arrow-CONTRADICTS", "#F44D6D"],
-      ["arrow-MODIFIES", "#F5B841"],
-      ["arrow-DEPENDS_ON", "#C9CBD9"],
-      ["arrow-COEXISTS_WITH", "#00D6A3"],
-      ["arrow-SUPPORTS", "#7DD3FC"],
+      ["arrow-TIMELINE_ORDER", state.theme === "vivid" ? "#00D6A3" : edgeColor("TIMELINE_ORDER")],
+      ["arrow-SUPERSEDES", edgeColor("SUPERSEDES")],
+      ["arrow-CONTRADICTS", edgeColor("CONTRADICTS")],
+      ["arrow-MODIFIES", edgeColor("MODIFIES")],
+      ["arrow-DEPENDS_ON", edgeColor("DEPENDS_ON")],
+      ["arrow-COEXISTS_WITH", edgeColor("COEXISTS_WITH")],
+      ["arrow-SUPPORTS", edgeColor("SUPPORTS")],
     ];
     for (const [id, color] of markerSpecs) {
       const m = makeSvgEl("marker", {
         id,
         viewBox: "0 -5 10 10",
-        refX: 8,
+        refX: 9,
         refY: 0,
         markerWidth: 7,
         markerHeight: 7,
@@ -1012,6 +1206,9 @@
     svgEl.appendChild(viewport);
 
     const edgeLayer = makeSvgEl("g", { class: "edges-layer" });
+    const edgePathsLayer = makeSvgEl("g", { class: "edge-paths-layer" });
+    const edgeLabelsLayer = makeSvgEl("g", { class: "edge-labels-layer" });
+    edgeLayer.append(edgePathsLayer, edgeLabelsLayer);
     const nodeLayer = makeSvgEl("g", { class: "nodes-layer" });
     viewport.appendChild(edgeLayer);
     viewport.appendChild(nodeLayer);
@@ -1023,6 +1220,16 @@
     const impactedSet = new Set(state.graph.impacted_memory_ids || []);
     const contestedSet = getContestedNodeIds();
 
+    function getNodeBoxes() {
+      const boxes = [];
+      for (const n of visibleNodes) {
+        const pt = pos.get(n.id);
+        if (pt) boxes.push({ id: n.id, x: pt.x, y: pt.y });
+      }
+      return boxes;
+    }
+    const nodeBoxes = getNodeBoxes();
+
     const pairBuckets = new Map();
     for (const e of displayEdges) {
       const pairKey = [e.from_memory_id, e.to_memory_id].sort().join("|");
@@ -1030,6 +1237,7 @@
       pairBuckets.get(pairKey).push(e);
     }
 
+    const placedLabels = [];
     const edgeRefs = [];
     for (const e of displayEdges) {
       const srcPos = pos.get(e.from_memory_id);
@@ -1039,7 +1247,15 @@
       const bucket = pairBuckets.get(pairKey);
       const pIdx = bucket.indexOf(e);
 
-      const geom = buildEdgeCurve(srcPos, dstPos, pIdx, bucket.length);
+      const labelText = e.label || e.relation_type;
+      const lblW = labelText.length * 6.2 + 14;
+      const geom = buildEdgeCurve(srcPos, dstPos, pIdx, bucket.length, {
+        nodeBoxes,
+        srcId: e.from_memory_id,
+        dstId: e.to_memory_id,
+        lblW,
+        placedLabels,
+      });
       const isVividTimeline = state.theme === "vivid" && e.relation_type === "TIMELINE_ORDER";
       const color = isVividTimeline ? "url(#grad-edge-violet-jade)" : edgeColor(e.relation_type);
       const dash = isVividTimeline ? "7,4" : edgeDashArray(e.relation_type);
@@ -1057,7 +1273,6 @@
       if (state.theme === "vivid" && !dimmed && dash) edgeClasses.push("mm-edge-flow");
       if (isPulseEdge) edgeClasses.push("is-pulse-edge");
 
-      const gEdge = makeSvgEl("g", { class: "mm-edge" });
       const path = makeSvgEl("path", {
         d: geom.d,
         class: edgeClasses.join(" "),
@@ -1067,16 +1282,15 @@
         "stroke-dasharray": isPulseEdge && !dash ? "8,4" : dash,
         "marker-end": `url(#arrow-${e.relation_type})`,
       });
-      gEdge.appendChild(path);
+      edgePathsLayer.appendChild(path);
 
-      const labelText = e.label || e.relation_type;
-      const lblW = labelText.length * 6.2 + 14;
+      const gLabel = makeSvgEl("g", { class: dimmed ? "mm-edge-label dimmed" : "mm-edge-label" });
       const lblBg = makeSvgEl("rect", {
         x: geom.lx - lblW / 2,
         y: geom.ly - 9,
         width: lblW,
         height: 18,
-        rx: 4,
+        rx: 5,
         class: "mm-edge-label-bg",
       });
       const lblTxt = makeSvgEl("text", {
@@ -1085,19 +1299,26 @@
         class: "mm-edge-label-text",
       });
       lblTxt.textContent = labelText;
-      gEdge.appendChild(lblBg);
-      gEdge.appendChild(lblTxt);
-      edgeLayer.appendChild(gEdge);
+      gLabel.append(lblBg, lblTxt);
+      edgeLabelsLayer.appendChild(gLabel);
 
       edgeRefs.push({ edge: e, path, lblBg, lblTxt, lblW, bucket, pIdx });
     }
 
     function updateConnectedEdges() {
+      const liveBoxes = getNodeBoxes();
+      const livePlaced = [];
       for (const ref of edgeRefs) {
         const srcPos = pos.get(ref.edge.from_memory_id);
         const dstPos = pos.get(ref.edge.to_memory_id);
         if (!srcPos || !dstPos) continue;
-        const geom = buildEdgeCurve(srcPos, dstPos, ref.pIdx, ref.bucket.length);
+        const geom = buildEdgeCurve(srcPos, dstPos, ref.pIdx, ref.bucket.length, {
+          nodeBoxes: liveBoxes,
+          srcId: ref.edge.from_memory_id,
+          dstId: ref.edge.to_memory_id,
+          lblW: ref.lblW,
+          placedLabels: livePlaced,
+        });
         ref.path.setAttribute("d", geom.d);
         ref.lblBg.setAttribute("x", String(geom.lx - ref.lblW / 2));
         ref.lblBg.setAttribute("y", String(geom.ly - 9));
@@ -1156,13 +1377,13 @@
         })
       );
 
-      const stripeColor = isImpacted
-        ? "#FF824D"
+      const statusTone = isImpacted
+        ? "impacted"
         : mem.status === "active"
-        ? "#00D6A3"
+        ? "active"
         : mem.status === "modified"
-        ? "#F5B841"
-        : "#6E738A";
+        ? "modified"
+        : "superseded";
       gNode.appendChild(
         makeSvgEl("rect", {
           x: 0,
@@ -1170,25 +1391,11 @@
           width: 6,
           height: NODE_H,
           rx: 3,
-          fill: stripeColor,
+          class: `mm-node-stripe mm-node-stripe-${statusTone}`,
         })
       );
 
       const statusLabel = isImpacted ? "IMPACTED" : mem.status.toUpperCase();
-      const statusBgColor = isImpacted
-        ? "rgba(255, 130, 77, 0.18)"
-        : mem.status === "active"
-        ? "rgba(0, 214, 163, 0.16)"
-        : mem.status === "modified"
-        ? "rgba(245, 184, 65, 0.16)"
-        : "rgba(132, 136, 158, 0.16)";
-      const statusTxtColor = isImpacted
-        ? "#FFC4AA"
-        : mem.status === "active"
-        ? "#7DF9D6"
-        : mem.status === "modified"
-        ? "#FCE19C"
-        : "#C9CBD9";
       const pillW = statusLabel.length * 6.2 + 12;
       gNode.appendChild(
         makeSvgEl("rect", {
@@ -1197,13 +1404,13 @@
           width: pillW,
           height: 18,
           rx: 9,
-          fill: statusBgColor,
+          class: `mm-node-pill-bg mm-node-pill-bg-${statusTone}`,
         })
       );
       const stTxt = makeSvgEl("text", {
         x: NODE_W - pillW / 2 - 10,
         y: 19,
-        fill: statusTxtColor,
+        class: `mm-node-pill-txt mm-node-pill-txt-${statusTone}`,
         "font-size": 9,
         "font-weight": 700,
         "text-anchor": "middle",
@@ -1245,7 +1452,7 @@
       const subEl = makeSvgEl("text", {
         x: 16,
         y: isDependsNode ? 57 : 52,
-        fill: "#A6E8FC",
+        class: "mm-node-sub",
         "font-size": 11,
         "font-weight": 600,
       });
@@ -1255,9 +1462,8 @@
       const dateEl = makeSvgEl("text", {
         x: 16,
         y: isDependsNode ? 75 : 74,
-        fill: "#D4D5E2",
+        class: "mm-node-date",
         "font-size": 11,
-        "font-family": "ui-monospace, Menlo, Consolas, monospace",
       });
       dateEl.textContent = `${shortDate(mem.valid_from)} -> ${shortDate(mem.valid_to)}`;
       gNode.appendChild(dateEl);
@@ -1272,15 +1478,13 @@
             width: cW,
             height: 18,
             rx: 9,
-            fill: "rgba(244, 77, 109, 0.22)",
-            stroke: "rgba(244, 77, 109, 0.65)",
-            "stroke-width": 1,
+            class: "mm-node-contested-bg",
           })
         );
         const cTxt = makeSvgEl("text", {
           x: NODE_W - cW / 2 - 10,
           y: 72,
-          fill: "#FFB5C4",
+          class: "mm-node-contested-txt",
           "font-size": 9,
           "font-weight": 700,
           "text-anchor": "middle",
@@ -1296,7 +1500,7 @@
       const ctxTxt = makeSvgEl("text", {
         x: 16,
         y: 98,
-        fill: "#A3A3B2",
+        class: "mm-node-meta",
         "font-size": 10.5,
       });
       ctxTxt.textContent = ctxEntries ? `[${ctxEntries}]` : "[global]";
@@ -1305,10 +1509,9 @@
       const confTxt = makeSvgEl("text", {
         x: NODE_W - 12,
         y: 98,
-        fill: "#A3A3B2",
+        class: "mm-node-meta mm-node-meta-mono",
         "font-size": 10.5,
         "text-anchor": "end",
-        "font-family": "ui-monospace, Menlo, Consolas, monospace",
       });
       confTxt.textContent = `conf ${Number(mem.confidence).toFixed(2)}`;
       gNode.appendChild(confTxt);
@@ -1543,6 +1746,9 @@
     const isImpacted = (state.graph.impacted_memory_ids || []).includes(mem.id);
     const isContested = getContestedNodeIds().has(mem.id);
     const isShowcaseMem = isShowcaseEngine(mem.extraction_engine);
+    const isHistoricalBackfill = (state.decisions || []).some(
+      (ev) => ev.resulting_memory_id === mem.id && isHistoricalBackfillEvent(ev)
+    );
     const src = (state.graph.sources || {})[mem.source_id];
     const ctxEntries = Object.entries(mem.context_tags || {});
 
@@ -1568,6 +1774,9 @@
     heroTop.appendChild(badgeRow);
     heroTop.appendChild(makeEl("span", "inspector-hero-id", mem.id));
     hero.appendChild(heroTop);
+    if (isHistoricalBackfill) {
+      hero.appendChild(makeEl("p", "inspector-history-note", HISTORY_INSPECTOR_NOTE));
+    }
     hero.appendChild(makeEl("p", "inspector-hero-claim", mem.normalized_claim));
     bodyEl.appendChild(hero);
 
@@ -1850,7 +2059,14 @@
       );
       card.tabIndex = 0;
       const top = makeEl("div", "decision-card-top");
-      top.appendChild(makeEl("span", decisionBadgeClass(ev.decision), ev.decision));
+      const leftBadges = makeEl("div", "decision-left-badges");
+      leftBadges.appendChild(makeEl("span", decisionBadgeClass(ev.decision), ev.decision));
+      if (isHistoricalBackfillEvent(ev)) {
+        const histChip = makeEl("span", "badge badge-history", "stored as history");
+        histChip.title = HISTORY_BACKFILL_TOOLTIP;
+        leftBadges.appendChild(histChip);
+      }
+      top.appendChild(leftBadges);
 
       const rightTags = makeEl("div", "provenance-row");
       const isFallback = ev.decision_engine === "rule_fallback";
@@ -1887,6 +2103,7 @@
       reasonEl.title = ev.reason || "";
       reasonWrap.appendChild(reasonEl);
 
+      const closedInfo = getClosedAtInfo(ev, null);
       const conflictText = formatConflictLine(ev);
       const notices = state.failoverByEventId.get(ev.id) || [];
       const needsToggle =
@@ -1913,6 +2130,12 @@
       }
       reasonWrap.appendChild(toggleRow);
       card.appendChild(reasonWrap);
+
+      if (closedInfo) {
+        const closedEl = makeEl("p", "history-closed-line", closedInfo.text);
+        closedEl.title = closedInfo.title;
+        card.appendChild(closedEl);
+      }
 
       const slotEl = makeEl(
         "div",

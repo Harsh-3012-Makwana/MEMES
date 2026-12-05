@@ -25,7 +25,12 @@ from memorymesh.engine.pipeline import DecisionOutput, MemoryPipeline
 from memorymesh.engine.retrieval import MemoryRetriever
 from memorymesh.eval.cache import CachedEvalGateway
 from memorymesh.llm.gateway import CallLogEntry, LLMGateway
-from memorymesh.normalize import canonical_key, normalize_claim_text, normalize_context_tags
+from memorymesh.normalize import (
+    canonical_key,
+    canonical_predicate,
+    normalize_claim_text,
+    normalize_context_tags,
+)
 from memorymesh.schemas import (
     ConflictDecisionProposal,
     DecisionEventRecord,
@@ -357,7 +362,7 @@ def _seed_distractors(
             raw_text=dist.text,
             normalized_claim=normalize_claim_text(dist.text),
             subject_key=canonical_key(dist.subject_key),
-            predicate_key=canonical_key(dist.predicate_key),
+            predicate_key=canonical_predicate(dist.predicate_key),
             object_value=dist.object_value,
             context_tags=normalize_context_tags(dist.context_tags),
             valid_from=dist.valid_from,
@@ -795,11 +800,12 @@ def evaluate_cases(
                     )
                     if cached_gw is not None and cached_gw.abort_reason is not None:
                         break
+                    pred_key = canonical_predicate(ext.claim.predicate)
                     top5 = store.find_candidates(
                         namespace=seq_id,
                         subject_key=canonical_key(ext.claim.subject),
                         query_text=(
-                            f"{ext.claim.subject} {ext.claim.predicate} "
+                            f"{ext.claim.subject} {ext.claim.predicate} {pred_key} "
                             f"{ext.claim.object_value} {case.text}"
                         ),
                         limit=5,

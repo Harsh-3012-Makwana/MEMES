@@ -15,6 +15,7 @@ from memorymesh.config import Settings
 from memorymesh.db.store import MemoryIntervalUpdate, PendingEdge
 from memorymesh.normalize import (
     canonical_key,
+    canonical_predicate,
     compare_timestamps,
     compute_confidence,
     context_relation,
@@ -185,7 +186,7 @@ def _find_out_of_order_conflicts(
         return [], None
 
     incoming_subj = canonical_key(claim.subject)
-    incoming_pred = canonical_key(claim.predicate)
+    incoming_pred = canonical_predicate(claim.predicate)
 
     # Same subject + predicate + compatible context against any active candidate (even on COEXIST)
     matched: dict[str, MemoryRecord] = {
@@ -193,7 +194,7 @@ def _find_out_of_order_conflicts(
         for cand in candidates
         if cand.status == "active"
         and cand.subject_key == incoming_subj
-        and cand.predicate_key == incoming_pred
+        and canonical_predicate(cand.predicate_key) == incoming_pred
         and context_relation(cand.context_tags, merged_ctx) != "disjoint"
         and cand.valid_from is not None
         and compare_timestamps(valid_from, cand.valid_from) == -1
@@ -217,7 +218,7 @@ def _find_out_of_order_conflicts(
             if (
                 cand.status != "active"
                 and cand.subject_key == incoming_subj
-                and cand.predicate_key == incoming_pred
+                and canonical_predicate(cand.predicate_key) == incoming_pred
                 and context_relation(cand.context_tags, merged_ctx) != "disjoint"
                 and cand.valid_from is not None
                 and compare_timestamps(valid_from, cand.valid_from) == -1
@@ -247,7 +248,10 @@ def _find_out_of_order_conflicts(
         and context_relation(cand.context_tags, merged_ctx) != "disjoint"
         and (
             (cand.root_memory_id or cand.id) in lineage_roots
-            or (cand.subject_key == incoming_subj and cand.predicate_key == incoming_pred)
+            or (
+                cand.subject_key == incoming_subj
+                and canonical_predicate(cand.predicate_key) == incoming_pred
+            )
         )
     ]
     earliest = min(later_in_lineage or matched.values(), key=lambda item: item.valid_from or "")
@@ -314,7 +318,7 @@ def _find_reject_conflicts(
 ) -> tuple[list[str], str | None]:
     """Identify active candidates conflicting with a rejected incoming claim."""
     incoming_subj = canonical_key(claim.subject)
-    incoming_pred = canonical_key(claim.predicate)
+    incoming_pred = canonical_predicate(claim.predicate)
     incoming_val = normalize_claim_text(claim.object_value)
     merged_ctx = normalize_context_tags({**claim.context_tags, **(explicit_context or {})})
 
@@ -323,7 +327,7 @@ def _find_reject_conflicts(
         for cand in candidates
         if cand.status == "active"
         and cand.subject_key == incoming_subj
-        and cand.predicate_key == incoming_pred
+        and canonical_predicate(cand.predicate_key) == incoming_pred
         and context_relation(cand.context_tags, merged_ctx) != "disjoint"
         and normalize_claim_text(cand.object_value) != incoming_val
     ]
@@ -618,7 +622,7 @@ def resolve_decision(
         raw_text=raw_text,
         normalized_claim=normalized_claim,
         subject_key=canonical_key(claim.subject),
-        predicate_key=canonical_key(claim.predicate),
+        predicate_key=canonical_predicate(claim.predicate),
         object_value=claim.object_value,
         context_tags=merged_ctx,
         valid_from=valid_from,

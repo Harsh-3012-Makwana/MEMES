@@ -15,7 +15,7 @@ from memorymesh.engine.policy import (
     resolve_decision,
 )
 from memorymesh.engine.rules import RuleDecider, RuleExtractor
-from memorymesh.normalize import canonical_key, utc_now_iso
+from memorymesh.normalize import canonical_key, canonical_predicate, utc_now_iso
 from memorymesh.schemas import (
     ConflictDecisionProposal,
     DecisionEngineType,
@@ -265,10 +265,13 @@ class MemoryPipeline:
             )
         claim = ext_out.claim
 
+        pred_key = canonical_predicate(claim.predicate)
         candidates = self.store.find_candidates(
             namespace=request.namespace,
             subject_key=canonical_key(claim.subject),
-            query_text=f"{claim.subject} {claim.predicate} {claim.object_value} {request.text}",
+            query_text=(
+                f"{claim.subject} {claim.predicate} {pred_key} {claim.object_value} {request.text}"
+            ),
             limit=self.settings.MEMORYMESH_MAX_CANDIDATES,
             include_inactive=True,
         )
