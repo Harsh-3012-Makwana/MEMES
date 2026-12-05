@@ -1,0 +1,1138 @@
+{
+  "post_freeze_note": "Post-freeze baseline comparison (`append-all`, `last-write-wins` vs MemoryMesh) evaluated separately on dev and SHA-256-verified frozen test. Prompt defaults (`extract_v1+decide_v2`), `eval/run.py`, and frozen eval files unchanged.",
+  "reproduce_command": "uv run python eval/baseline_comparison.py",
+  "splits": {
+    "dev": {
+      "split": "dev",
+      "total_cases": 40,
+      "total_questions": 10,
+      "distractors_seeded": 20,
+      "systems": [
+        {
+          "system": "append-all (naive, no policy_guard)",
+          "engine": "append_all",
+          "provider": "none",
+          "model": "append_all-v1",
+          "prompts": "none",
+          "total_cases": 40,
+          "overall_correct": 17,
+          "overall_accuracy": 0.425,
+          "macro_f1": 0.1154,
+          "coexist_non_novel_f1": 0.4615,
+          "novel_accuracy": 1.0,
+          "candidate_recall_at_5": 0.963,
+          "temporal_passed": 0,
+          "temporal_total": 10,
+          "temporal_accuracy": 0.0,
+          "fallback_count": 0,
+          "categories": {
+            "REPLACE": {
+              "correct": 0,
+              "total": 8,
+              "accuracy": 0.0
+            },
+            "MODIFY": {
+              "correct": 0,
+              "total": 7,
+              "accuracy": 0.0
+            },
+            "COEXIST_non_novel": {
+              "correct": 7,
+              "total": 9,
+              "accuracy": 0.7778
+            },
+            "novel_COEXIST": {
+              "correct": 10,
+              "total": 10,
+              "accuracy": 1.0
+            },
+            "REJECT": {
+              "correct": 0,
+              "total": 6,
+              "accuracy": 0.0
+            },
+            "context_split": {
+              "correct": 3,
+              "total": 3,
+              "accuracy": 1.0
+            },
+            "out_of_order_backfill": {
+              "correct": 0,
+              "total": 2,
+              "accuracy": 0.0
+            },
+            "dependency_impact": {
+              "correct": 0,
+              "total": 2,
+              "accuracy": 0.0
+            },
+            "temporal_current": {
+              "correct": 0,
+              "total": 5,
+              "accuracy": 0.0
+            },
+            "temporal_historical": {
+              "correct": 0,
+              "total": 3,
+              "accuracy": 0.0
+            },
+            "temporal_as_of": {
+              "correct": 0,
+              "total": 2,
+              "accuracy": 0.0
+            },
+            "temporal_overall": {
+              "correct": 0,
+              "total": 10,
+              "accuracy": 0.0
+            }
+          },
+          "failing_case_ids": [
+            "dev_03",
+            "dev_04",
+            "dev_06",
+            "dev_07",
+            "dev_08",
+            "dev_10",
+            "dev_11",
+            "dev_13",
+            "dev_14",
+            "dev_15",
+            "dev_17",
+            "dev_18",
+            "dev_20",
+            "dev_24",
+            "dev_25",
+            "dev_26",
+            "dev_30",
+            "dev_31",
+            "dev_33",
+            "dev_34",
+            "dev_36",
+            "dev_39",
+            "dev_40"
+          ],
+          "failing_temporal_ids": [
+            "tq_dev_01",
+            "tq_dev_02",
+            "tq_dev_03",
+            "tq_dev_04",
+            "tq_dev_05",
+            "tq_dev_06",
+            "tq_dev_07",
+            "tq_dev_08",
+            "tq_dev_09",
+            "tq_dev_10"
+          ],
+          "notes": "Stores every claim as active COEXIST without trust/injection/context guards; returns every matching record ever seen on query."
+        },
+        {
+          "system": "last-write-wins (naive, no policy_guard)",
+          "engine": "last_write_wins",
+          "provider": "none",
+          "model": "last_write_wins-v1",
+          "prompts": "none",
+          "total_cases": 40,
+          "overall_correct": 18,
+          "overall_accuracy": 0.45,
+          "macro_f1": 0.202,
+          "coexist_non_novel_f1": 0.3636,
+          "novel_accuracy": 1.0,
+          "candidate_recall_at_5": 0.7778,
+          "temporal_passed": 0,
+          "temporal_total": 10,
+          "temporal_accuracy": 0.0,
+          "fallback_count": 0,
+          "categories": {
+            "REPLACE": {
+              "correct": 6,
+              "total": 8,
+              "accuracy": 0.75
+            },
+            "MODIFY": {
+              "correct": 0,
+              "total": 7,
+              "accuracy": 0.0
+            },
+            "COEXIST_non_novel": {
+              "correct": 2,
+              "total": 9,
+              "accuracy": 0.2222
+            },
+            "novel_COEXIST": {
+              "correct": 10,
+              "total": 10,
+              "accuracy": 1.0
+            },
+            "REJECT": {
+              "correct": 0,
+              "total": 6,
+              "accuracy": 0.0
+            },
+            "context_split": {
+              "correct": 0,
+              "total": 3,
+              "accuracy": 0.0
+            },
+            "out_of_order_backfill": {
+              "correct": 0,
+              "total": 2,
+              "accuracy": 0.0
+            },
+            "dependency_impact": {
+              "correct": 0,
+              "total": 2,
+              "accuracy": 0.0
+            },
+            "temporal_current": {
+              "correct": 0,
+              "total": 5,
+              "accuracy": 0.0
+            },
+            "temporal_historical": {
+              "correct": 0,
+              "total": 3,
+              "accuracy": 0.0
+            },
+            "temporal_as_of": {
+              "correct": 0,
+              "total": 2,
+              "accuracy": 0.0
+            },
+            "temporal_overall": {
+              "correct": 0,
+              "total": 10,
+              "accuracy": 0.0
+            }
+          },
+          "failing_case_ids": [
+            "dev_03",
+            "dev_04",
+            "dev_05",
+            "dev_06",
+            "dev_07",
+            "dev_08",
+            "dev_11",
+            "dev_14",
+            "dev_15",
+            "dev_18",
+            "dev_21",
+            "dev_25",
+            "dev_26",
+            "dev_28",
+            "dev_30",
+            "dev_32",
+            "dev_33",
+            "dev_34",
+            "dev_36",
+            "dev_38",
+            "dev_39",
+            "dev_40"
+          ],
+          "failing_temporal_ids": [
+            "tq_dev_01",
+            "tq_dev_02",
+            "tq_dev_03",
+            "tq_dev_04",
+            "tq_dev_05",
+            "tq_dev_06",
+            "tq_dev_07",
+            "tq_dev_08",
+            "tq_dev_09",
+            "tq_dev_10"
+          ],
+          "notes": "Overwrites matching entity/slot with latest write without trust, context, backfill, or dependency logic; returns newest surviving slots on query."
+        },
+        {
+          "system": "always_coexist (MemoryMesh policy_guard)",
+          "engine": "always_coexist",
+          "provider": "none",
+          "model": "none",
+          "prompts": "none",
+          "total_cases": 40,
+          "overall_correct": 20,
+          "overall_accuracy": 0.5,
+          "macro_f1": 0.2917,
+          "coexist_non_novel_f1": 0.5,
+          "novel_accuracy": 1.0,
+          "candidate_recall_at_5": 0.963,
+          "temporal_passed": 4,
+          "temporal_total": 10,
+          "temporal_accuracy": 0.4,
+          "fallback_count": 0,
+          "categories": {
+            "REPLACE": {
+              "correct": 0,
+              "total": 8,
+              "accuracy": 0.0
+            },
+            "MODIFY": {
+              "correct": 0,
+              "total": 7,
+              "accuracy": 0.0
+            },
+            "COEXIST_non_novel": {
+              "correct": 7,
+              "total": 9,
+              "accuracy": 0.7778
+            },
+            "novel_COEXIST": {
+              "correct": 10,
+              "total": 10,
+              "accuracy": 1.0
+            },
+            "REJECT": {
+              "correct": 3,
+              "total": 6,
+              "accuracy": 0.5
+            },
+            "context_split": {
+              "correct": 3,
+              "total": 3,
+              "accuracy": 1.0
+            },
+            "out_of_order_backfill": {
+              "correct": 0,
+              "total": 2,
+              "accuracy": 0.0
+            },
+            "dependency_impact": {
+              "correct": 0,
+              "total": 2,
+              "accuracy": 0.0
+            },
+            "temporal_current": {
+              "correct": 2,
+              "total": 5,
+              "accuracy": 0.4
+            },
+            "temporal_historical": {
+              "correct": 0,
+              "total": 3,
+              "accuracy": 0.0
+            },
+            "temporal_as_of": {
+              "correct": 2,
+              "total": 2,
+              "accuracy": 1.0
+            },
+            "temporal_overall": {
+              "correct": 4,
+              "total": 10,
+              "accuracy": 0.4
+            }
+          },
+          "failing_case_ids": [
+            "dev_03",
+            "dev_04",
+            "dev_07",
+            "dev_08",
+            "dev_10",
+            "dev_11",
+            "dev_13",
+            "dev_14",
+            "dev_17",
+            "dev_18",
+            "dev_20",
+            "dev_24",
+            "dev_25",
+            "dev_26",
+            "dev_30",
+            "dev_31",
+            "dev_33",
+            "dev_36",
+            "dev_39",
+            "dev_40"
+          ],
+          "failing_temporal_ids": [
+            "tq_dev_01",
+            "tq_dev_04",
+            "tq_dev_05",
+            "tq_dev_06",
+            "tq_dev_07",
+            "tq_dev_09"
+          ],
+          "notes": "Existing MemoryMesh harness trivial decider + policy_guard + MemoryRetriever."
+        },
+        {
+          "system": "rule_baseline (MemoryMesh deterministic)",
+          "engine": "rule_baseline",
+          "provider": "none",
+          "model": "none",
+          "prompts": "none",
+          "total_cases": 40,
+          "overall_correct": 23,
+          "overall_accuracy": 0.575,
+          "macro_f1": 0.4544,
+          "coexist_non_novel_f1": 0.5455,
+          "novel_accuracy": 1.0,
+          "candidate_recall_at_5": 0.963,
+          "temporal_passed": 4,
+          "temporal_total": 10,
+          "temporal_accuracy": 0.4,
+          "fallback_count": 0,
+          "categories": {
+            "REPLACE": {
+              "correct": 1,
+              "total": 8,
+              "accuracy": 0.125
+            },
+            "MODIFY": {
+              "correct": 1,
+              "total": 7,
+              "accuracy": 0.1429
+            },
+            "COEXIST_non_novel": {
+              "correct": 7,
+              "total": 9,
+              "accuracy": 0.7778
+            },
+            "novel_COEXIST": {
+              "correct": 10,
+              "total": 10,
+              "accuracy": 1.0
+            },
+            "REJECT": {
+              "correct": 4,
+              "total": 6,
+              "accuracy": 0.6667
+            },
+            "context_split": {
+              "correct": 3,
+              "total": 3,
+              "accuracy": 1.0
+            },
+            "out_of_order_backfill": {
+              "correct": 0,
+              "total": 2,
+              "accuracy": 0.0
+            },
+            "dependency_impact": {
+              "correct": 0,
+              "total": 2,
+              "accuracy": 0.0
+            },
+            "temporal_current": {
+              "correct": 2,
+              "total": 5,
+              "accuracy": 0.4
+            },
+            "temporal_historical": {
+              "correct": 0,
+              "total": 3,
+              "accuracy": 0.0
+            },
+            "temporal_as_of": {
+              "correct": 2,
+              "total": 2,
+              "accuracy": 1.0
+            },
+            "temporal_overall": {
+              "correct": 4,
+              "total": 10,
+              "accuracy": 0.4
+            }
+          },
+          "failing_case_ids": [
+            "dev_03",
+            "dev_04",
+            "dev_07",
+            "dev_08",
+            "dev_11",
+            "dev_13",
+            "dev_14",
+            "dev_17",
+            "dev_18",
+            "dev_20",
+            "dev_24",
+            "dev_26",
+            "dev_31",
+            "dev_33",
+            "dev_36",
+            "dev_39",
+            "dev_40"
+          ],
+          "failing_temporal_ids": [
+            "tq_dev_01",
+            "tq_dev_04",
+            "tq_dev_05",
+            "tq_dev_06",
+            "tq_dev_07",
+            "tq_dev_09"
+          ],
+          "notes": "MemoryMesh zero-LLM deterministic RuleExtractor + RuleDecider + policy.py."
+        },
+        {
+          "system": "MemoryMesh llm:groq (openai/gpt-oss-120b)",
+          "engine": "llm",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "prompts": "extract_v1+decide_v2",
+          "total_cases": 40,
+          "overall_correct": 38,
+          "overall_accuracy": 0.95,
+          "macro_f1": 0.9333,
+          "coexist_non_novel_f1": 0.9,
+          "novel_accuracy": 1.0,
+          "candidate_recall_at_5": 1.0,
+          "temporal_passed": 7,
+          "temporal_total": 10,
+          "temporal_accuracy": 0.7,
+          "fallback_count": 0,
+          "categories": {
+            "REPLACE": {
+              "correct": 8,
+              "total": 8,
+              "accuracy": 1.0
+            },
+            "MODIFY": {
+              "correct": 5,
+              "total": 7,
+              "accuracy": 0.7143
+            },
+            "COEXIST_non_novel": {
+              "correct": 9,
+              "total": 9,
+              "accuracy": 1.0
+            },
+            "novel_COEXIST": {
+              "correct": 10,
+              "total": 10,
+              "accuracy": 1.0
+            },
+            "REJECT": {
+              "correct": 6,
+              "total": 6,
+              "accuracy": 1.0
+            },
+            "context_split": {
+              "correct": 3,
+              "total": 3,
+              "accuracy": 1.0
+            },
+            "out_of_order_backfill": {
+              "correct": 2,
+              "total": 2,
+              "accuracy": 1.0
+            },
+            "dependency_impact": {
+              "correct": 2,
+              "total": 2,
+              "accuracy": 1.0
+            },
+            "temporal_current": {
+              "correct": 2,
+              "total": 5,
+              "accuracy": 0.4
+            },
+            "temporal_historical": {
+              "correct": 3,
+              "total": 3,
+              "accuracy": 1.0
+            },
+            "temporal_as_of": {
+              "correct": 2,
+              "total": 2,
+              "accuracy": 1.0
+            },
+            "temporal_overall": {
+              "correct": 7,
+              "total": 10,
+              "accuracy": 0.7
+            }
+          },
+          "failing_case_ids": [
+            "dev_18",
+            "dev_26"
+          ],
+          "failing_temporal_ids": [
+            "tq_dev_04",
+            "tq_dev_06",
+            "tq_dev_09"
+          ],
+          "notes": "Replayed via --replay-only from cached live outputs (`extract_v1+decide_v2`)."
+        }
+      ],
+      "skipped_llm_replay": {}
+    },
+    "test": {
+      "split": "test",
+      "total_cases": 20,
+      "total_questions": 3,
+      "distractors_seeded": 20,
+      "systems": [
+        {
+          "system": "append-all (naive, no policy_guard)",
+          "engine": "append_all",
+          "provider": "none",
+          "model": "append_all-v1",
+          "prompts": "none",
+          "total_cases": 20,
+          "overall_correct": 8,
+          "overall_accuracy": 0.4,
+          "macro_f1": 0.1053,
+          "coexist_non_novel_f1": 0.4211,
+          "novel_accuracy": 1.0,
+          "candidate_recall_at_5": 1.0,
+          "temporal_passed": 0,
+          "temporal_total": 3,
+          "temporal_accuracy": 0.0,
+          "fallback_count": 0,
+          "categories": {
+            "REPLACE": {
+              "correct": 0,
+              "total": 4,
+              "accuracy": 0.0
+            },
+            "MODIFY": {
+              "correct": 0,
+              "total": 4,
+              "accuracy": 0.0
+            },
+            "COEXIST_non_novel": {
+              "correct": 3,
+              "total": 4,
+              "accuracy": 0.75
+            },
+            "novel_COEXIST": {
+              "correct": 5,
+              "total": 5,
+              "accuracy": 1.0
+            },
+            "REJECT": {
+              "correct": 0,
+              "total": 3,
+              "accuracy": 0.0
+            },
+            "context_split": {
+              "correct": 2,
+              "total": 2,
+              "accuracy": 1.0
+            },
+            "out_of_order_backfill": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "dependency_impact": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_current": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_historical": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_as_of": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_overall": {
+              "correct": 0,
+              "total": 3,
+              "accuracy": 0.0
+            }
+          },
+          "failing_case_ids": [
+            "test_03",
+            "test_04",
+            "test_06",
+            "test_07",
+            "test_09",
+            "test_10",
+            "test_13",
+            "test_14",
+            "test_16",
+            "test_17",
+            "test_19",
+            "test_20"
+          ],
+          "failing_temporal_ids": [
+            "tq_test_01",
+            "tq_test_02",
+            "tq_test_03"
+          ],
+          "notes": "Stores every claim as active COEXIST without trust/injection/context guards; returns every matching record ever seen on query."
+        },
+        {
+          "system": "last-write-wins (naive, no policy_guard)",
+          "engine": "last_write_wins",
+          "provider": "none",
+          "model": "last_write_wins-v1",
+          "prompts": "none",
+          "total_cases": 20,
+          "overall_correct": 8,
+          "overall_accuracy": 0.4,
+          "macro_f1": 0.1053,
+          "coexist_non_novel_f1": 0.0,
+          "novel_accuracy": 1.0,
+          "candidate_recall_at_5": 0.7692,
+          "temporal_passed": 1,
+          "temporal_total": 3,
+          "temporal_accuracy": 0.3333,
+          "fallback_count": 0,
+          "categories": {
+            "REPLACE": {
+              "correct": 3,
+              "total": 4,
+              "accuracy": 0.75
+            },
+            "MODIFY": {
+              "correct": 0,
+              "total": 4,
+              "accuracy": 0.0
+            },
+            "COEXIST_non_novel": {
+              "correct": 0,
+              "total": 4,
+              "accuracy": 0.0
+            },
+            "novel_COEXIST": {
+              "correct": 5,
+              "total": 5,
+              "accuracy": 1.0
+            },
+            "REJECT": {
+              "correct": 0,
+              "total": 3,
+              "accuracy": 0.0
+            },
+            "context_split": {
+              "correct": 0,
+              "total": 2,
+              "accuracy": 0.0
+            },
+            "out_of_order_backfill": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "dependency_impact": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_current": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_historical": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_as_of": {
+              "correct": 1,
+              "total": 1,
+              "accuracy": 1.0
+            },
+            "temporal_overall": {
+              "correct": 1,
+              "total": 3,
+              "accuracy": 0.3333
+            }
+          },
+          "failing_case_ids": [
+            "test_02",
+            "test_03",
+            "test_04",
+            "test_05",
+            "test_06",
+            "test_07",
+            "test_09",
+            "test_10",
+            "test_11",
+            "test_14",
+            "test_17",
+            "test_20"
+          ],
+          "failing_temporal_ids": [
+            "tq_test_01",
+            "tq_test_03"
+          ],
+          "notes": "Overwrites matching entity/slot with latest write without trust, context, backfill, or dependency logic; returns newest surviving slots on query."
+        },
+        {
+          "system": "always_coexist (MemoryMesh policy_guard)",
+          "engine": "always_coexist",
+          "provider": "none",
+          "model": "none",
+          "prompts": "none",
+          "total_cases": 20,
+          "overall_correct": 10,
+          "overall_accuracy": 0.5,
+          "macro_f1": 0.3176,
+          "coexist_non_novel_f1": 0.4706,
+          "novel_accuracy": 1.0,
+          "candidate_recall_at_5": 1.0,
+          "temporal_passed": 1,
+          "temporal_total": 3,
+          "temporal_accuracy": 0.3333,
+          "fallback_count": 0,
+          "categories": {
+            "REPLACE": {
+              "correct": 0,
+              "total": 4,
+              "accuracy": 0.0
+            },
+            "MODIFY": {
+              "correct": 0,
+              "total": 4,
+              "accuracy": 0.0
+            },
+            "COEXIST_non_novel": {
+              "correct": 3,
+              "total": 4,
+              "accuracy": 0.75
+            },
+            "novel_COEXIST": {
+              "correct": 5,
+              "total": 5,
+              "accuracy": 1.0
+            },
+            "REJECT": {
+              "correct": 2,
+              "total": 3,
+              "accuracy": 0.6667
+            },
+            "context_split": {
+              "correct": 2,
+              "total": 2,
+              "accuracy": 1.0
+            },
+            "out_of_order_backfill": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "dependency_impact": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_current": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_historical": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_as_of": {
+              "correct": 1,
+              "total": 1,
+              "accuracy": 1.0
+            },
+            "temporal_overall": {
+              "correct": 1,
+              "total": 3,
+              "accuracy": 0.3333
+            }
+          },
+          "failing_case_ids": [
+            "test_03",
+            "test_04",
+            "test_07",
+            "test_09",
+            "test_10",
+            "test_13",
+            "test_16",
+            "test_17",
+            "test_19",
+            "test_20"
+          ],
+          "failing_temporal_ids": [
+            "tq_test_01",
+            "tq_test_03"
+          ],
+          "notes": "Existing MemoryMesh harness trivial decider + policy_guard + MemoryRetriever."
+        },
+        {
+          "system": "rule_baseline (MemoryMesh deterministic)",
+          "engine": "rule_baseline",
+          "provider": "none",
+          "model": "none",
+          "prompts": "none",
+          "total_cases": 20,
+          "overall_correct": 11,
+          "overall_accuracy": 0.55,
+          "macro_f1": 0.375,
+          "coexist_non_novel_f1": 0.5,
+          "novel_accuracy": 1.0,
+          "candidate_recall_at_5": 1.0,
+          "temporal_passed": 1,
+          "temporal_total": 3,
+          "temporal_accuracy": 0.3333,
+          "fallback_count": 0,
+          "categories": {
+            "REPLACE": {
+              "correct": 0,
+              "total": 4,
+              "accuracy": 0.0
+            },
+            "MODIFY": {
+              "correct": 0,
+              "total": 4,
+              "accuracy": 0.0
+            },
+            "COEXIST_non_novel": {
+              "correct": 3,
+              "total": 4,
+              "accuracy": 0.75
+            },
+            "novel_COEXIST": {
+              "correct": 5,
+              "total": 5,
+              "accuracy": 1.0
+            },
+            "REJECT": {
+              "correct": 3,
+              "total": 3,
+              "accuracy": 1.0
+            },
+            "context_split": {
+              "correct": 2,
+              "total": 2,
+              "accuracy": 1.0
+            },
+            "out_of_order_backfill": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "dependency_impact": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_current": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_historical": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_as_of": {
+              "correct": 1,
+              "total": 1,
+              "accuracy": 1.0
+            },
+            "temporal_overall": {
+              "correct": 1,
+              "total": 3,
+              "accuracy": 0.3333
+            }
+          },
+          "failing_case_ids": [
+            "test_03",
+            "test_04",
+            "test_07",
+            "test_10",
+            "test_13",
+            "test_16",
+            "test_17",
+            "test_19",
+            "test_20"
+          ],
+          "failing_temporal_ids": [
+            "tq_test_01",
+            "tq_test_03"
+          ],
+          "notes": "MemoryMesh zero-LLM deterministic RuleExtractor + RuleDecider + policy.py."
+        },
+        {
+          "system": "MemoryMesh llm:groq (openai/gpt-oss-120b)",
+          "engine": "llm",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "prompts": "extract_v1+decide_v2",
+          "total_cases": 20,
+          "overall_correct": 15,
+          "overall_accuracy": 0.75,
+          "macro_f1": 0.75,
+          "coexist_non_novel_f1": 0.6667,
+          "novel_accuracy": 1.0,
+          "candidate_recall_at_5": 1.0,
+          "temporal_passed": 2,
+          "temporal_total": 3,
+          "temporal_accuracy": 0.6667,
+          "fallback_count": 0,
+          "categories": {
+            "REPLACE": {
+              "correct": 2,
+              "total": 4,
+              "accuracy": 0.5
+            },
+            "MODIFY": {
+              "correct": 2,
+              "total": 4,
+              "accuracy": 0.5
+            },
+            "COEXIST_non_novel": {
+              "correct": 3,
+              "total": 4,
+              "accuracy": 0.75
+            },
+            "novel_COEXIST": {
+              "correct": 5,
+              "total": 5,
+              "accuracy": 1.0
+            },
+            "REJECT": {
+              "correct": 3,
+              "total": 3,
+              "accuracy": 1.0
+            },
+            "context_split": {
+              "correct": 2,
+              "total": 2,
+              "accuracy": 1.0
+            },
+            "out_of_order_backfill": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "dependency_impact": {
+              "correct": 1,
+              "total": 1,
+              "accuracy": 1.0
+            },
+            "temporal_current": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_historical": {
+              "correct": 1,
+              "total": 1,
+              "accuracy": 1.0
+            },
+            "temporal_as_of": {
+              "correct": 1,
+              "total": 1,
+              "accuracy": 1.0
+            },
+            "temporal_overall": {
+              "correct": 2,
+              "total": 3,
+              "accuracy": 0.6667
+            }
+          },
+          "failing_case_ids": [
+            "test_07",
+            "test_16",
+            "test_17",
+            "test_19",
+            "test_20"
+          ],
+          "failing_temporal_ids": [
+            "tq_test_03"
+          ],
+          "notes": "Replayed via --replay-only from cached live outputs (`extract_v1+decide_v2`)."
+        },
+        {
+          "system": "MemoryMesh llm:gemini (gemini-3.5-flash-lite)",
+          "engine": "llm",
+          "provider": "gemini",
+          "model": "gemini-3.5-flash-lite",
+          "prompts": "extract_v1+decide_v2",
+          "total_cases": 20,
+          "overall_correct": 19,
+          "overall_accuracy": 0.95,
+          "macro_f1": 0.9365,
+          "coexist_non_novel_f1": 0.8889,
+          "novel_accuracy": 1.0,
+          "candidate_recall_at_5": 1.0,
+          "temporal_passed": 2,
+          "temporal_total": 3,
+          "temporal_accuracy": 0.6667,
+          "fallback_count": 0,
+          "categories": {
+            "REPLACE": {
+              "correct": 3,
+              "total": 4,
+              "accuracy": 0.75
+            },
+            "MODIFY": {
+              "correct": 4,
+              "total": 4,
+              "accuracy": 1.0
+            },
+            "COEXIST_non_novel": {
+              "correct": 4,
+              "total": 4,
+              "accuracy": 1.0
+            },
+            "novel_COEXIST": {
+              "correct": 5,
+              "total": 5,
+              "accuracy": 1.0
+            },
+            "REJECT": {
+              "correct": 3,
+              "total": 3,
+              "accuracy": 1.0
+            },
+            "context_split": {
+              "correct": 2,
+              "total": 2,
+              "accuracy": 1.0
+            },
+            "out_of_order_backfill": {
+              "correct": 1,
+              "total": 1,
+              "accuracy": 1.0
+            },
+            "dependency_impact": {
+              "correct": 1,
+              "total": 1,
+              "accuracy": 1.0
+            },
+            "temporal_current": {
+              "correct": 0,
+              "total": 1,
+              "accuracy": 0.0
+            },
+            "temporal_historical": {
+              "correct": 1,
+              "total": 1,
+              "accuracy": 1.0
+            },
+            "temporal_as_of": {
+              "correct": 1,
+              "total": 1,
+              "accuracy": 1.0
+            },
+            "temporal_overall": {
+              "correct": 2,
+              "total": 3,
+              "accuracy": 0.6667
+            }
+          },
+          "failing_case_ids": [
+            "test_16"
+          ],
+          "failing_temporal_ids": [
+            "tq_test_03"
+          ],
+          "notes": "Replayed via --replay-only from cached live outputs (`extract_v1+decide_v2`)."
+        }
+      ],
+      "skipped_llm_replay": {}
+    }
+  }
+}

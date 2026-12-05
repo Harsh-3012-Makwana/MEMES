@@ -134,3 +134,41 @@
 - **`openrouter` (`google/gemma-4-31b-it:free`)**: Exhausted free daily quota before this run (`HTTP 429` on call #1); `0/40` cases completed.
 - **`mistral` / `huggingface`**: **Unavailable on free tier** (HTTP `402` Payment Required; disabled).
 
+---
+
+## Post-freeze: baseline comparison
+
+> [!NOTE]
+> Added after `pre-test-freeze` (`bfafdb9`) via new script [eval/baseline_comparison.py](../eval/baseline_comparison.py) -> [eval/results/baseline_comparison.json](../eval/results/baseline_comparison.json). Frozen eval data (`eval/test.jsonl`, `eval/test.sha256`), prompts (`extract_v1`, `decide_v2`), and `src/memorymesh/eval/run.py` were not modified.
+
+- **Reproduce**: `uv run python eval/baseline_comparison.py` (or `--deterministic-only` in a fresh checkout without local gitignored `runs/cache_*.jsonl` files).
+- **Baselines added (`policy_guard` bypassed)**:
+  - **`append-all`**: stores every statement as active `COEXIST` without trust/injection/context guards and returns every matching record ever seen on query.
+  - **`last-write-wins`**: overwrites the matching active entity/slot with each incoming write (`REPLACE` on match, `COEXIST` on new slot), discarding older versions and ignoring trust, context splits, modifiers, out-of-order timestamps, and dependencies.
+- **Scoring note**: Per-category cells count strict `CasePrediction.correct` (matching `expected_decision` **plus** `out_of_order_ok` and `impacted_ok`), so decision categories sum identically to `Overall (x/N)` (`7/9` dev and `3/4` test on non-novel `COEXIST` reflect out-of-order cases `dev_08`, `dev_36`, and `test_07` failing `ooo_ok`). MemoryMesh LLM rows (`groq` on `dev`/`test`; `gemini` on `test`) were replayed via `--replay-only` from cached live outputs; Run 4 `dev` `gemini` had uncached `HTTP 503` fallbacks (`0.8500` accuracy per Run 4 above) and cannot replay offline cleanly.
+
+### `DEV` Split (`40` inputs, `10` temporal questions)
+
+| System | Overall (`x/40`) | Macro-F1 *(non-novel)* | `REPLACE` | `MODIFY` | `COEXIST` *(non-novel)* | Novel | `REJECT` | `ooo_ok` | `imp_ok` | QA Overall (`x/10`) | QA `current` | QA `historical` | QA `as_of` |
+| :--- | :---: | ---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| append-all (naive, no policy_guard) | 17/40 (0.4250) | 0.1154 | 0/8 | 0/7 | 7/9 | 10/10 | 0/6 | 0/2 | 0/2 | 0/10 (0.0000) | 0/5 | 0/3 | 0/2 |
+| last-write-wins (naive, no policy_guard) | 18/40 (0.4500) | 0.2020 | 6/8 | 0/7 | 2/9 | 10/10 | 0/6 | 0/2 | 0/2 | 0/10 (0.0000) | 0/5 | 0/3 | 0/2 |
+| always_coexist (MemoryMesh policy_guard) | 20/40 (0.5000) | 0.2917 | 0/8 | 0/7 | 7/9 | 10/10 | 3/6 | 0/2 | 0/2 | 4/10 (0.4000) | 2/5 | 0/3 | 2/2 |
+| rule_baseline (MemoryMesh deterministic) | 23/40 (0.5750) | 0.4544 | 1/8 | 1/7 | 7/9 | 10/10 | 4/6 | 0/2 | 0/2 | 4/10 (0.4000) | 2/5 | 0/3 | 2/2 |
+| MemoryMesh llm:groq (openai/gpt-oss-120b) | 38/40 (0.9500) | 0.9333 | 8/8 | 5/7 | 9/9 | 10/10 | 6/6 | 2/2 | 2/2 | 7/10 (0.7000) | 2/5 | 3/3 | 2/2 |
+
+### `TEST` Split (`20` inputs, `3` temporal questions)
+
+| System | Overall (`x/20`) | Macro-F1 *(non-novel)* | `REPLACE` | `MODIFY` | `COEXIST` *(non-novel)* | Novel | `REJECT` | `ooo_ok` | `imp_ok` | QA Overall (`x/3`) | QA `current` | QA `historical` | QA `as_of` |
+| :--- | :---: | ---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| append-all (naive, no policy_guard) | 8/20 (0.4000) | 0.1053 | 0/4 | 0/4 | 3/4 | 5/5 | 0/3 | 0/1 | 0/1 | 0/3 (0.0000) | 0/1 | 0/1 | 0/1 |
+| last-write-wins (naive, no policy_guard) | 8/20 (0.4000) | 0.1053 | 3/4 | 0/4 | 0/4 | 5/5 | 0/3 | 0/1 | 0/1 | 1/3 (0.3333) | 0/1 | 0/1 | 1/1 |
+| always_coexist (MemoryMesh policy_guard) | 10/20 (0.5000) | 0.3176 | 0/4 | 0/4 | 3/4 | 5/5 | 2/3 | 0/1 | 0/1 | 1/3 (0.3333) | 0/1 | 0/1 | 1/1 |
+| rule_baseline (MemoryMesh deterministic) | 11/20 (0.5500) | 0.3750 | 0/4 | 0/4 | 3/4 | 5/5 | 3/3 | 0/1 | 0/1 | 1/3 (0.3333) | 0/1 | 0/1 | 1/1 |
+| MemoryMesh llm:groq (openai/gpt-oss-120b) | 15/20 (0.7500) | 0.7500 | 2/4 | 2/4 | 3/4 | 5/5 | 3/3 | 0/1 | 1/1 | 2/3 (0.6667) | 0/1 | 1/1 | 1/1 |
+| MemoryMesh llm:gemini (gemini-3.5-flash-lite) | 19/20 (0.9500) | 0.9365 | 3/4 | 4/4 | 4/4 | 5/5 | 3/3 | 1/1 | 1/1 | 2/3 (0.6667) | 0/1 | 1/1 | 1/1 |
+
+### Honest Takeaways
+- **Where naive `last-write-wins` wins or ties**: On raw `REPLACE` recall, `last-write-wins` scores `6/8` on `dev` and `3/4` on `test` (beating `rule_baseline` `0/4` and `llm:groq` `2/4`, and tying `llm:gemini` `3/4`) because it defaults every follow-up entity write to overwrite—which causes non-novel `COEXIST` (`0/4` test, `2/9` dev) and `REJECT` (`0/3` test, `0/6` dev) to fail. On `test` `QA as_of` (`tq_test_02`), `last-write-wins` passes `1/1` solely because out-of-order 2024 backfill `test_07` arrived last and overwrote firmware `2.4`.
+- **Where MemoryMesh wins**: Both `append-all` (`0/10` dev, `0/3` test QA) and `last-write-wins` (`0/10` dev QA) lose context isolation, fail all historical `"before?"` queries (`0/3` dev, `0/1` test vs MemoryMesh `3/3` dev, `1/1` test), and accept low-trust rumors and prompt injections (`REJECT`: `0/6` dev, `0/3` test vs `6/6` dev and `3/3` test). All systems scored `0/1` on `test` `QA current` (`tq_test_03`) due to `test_16` subject/context drift.
+
