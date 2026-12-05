@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,14 +16,19 @@ from memorymesh.llm.gateway import LLMGateway
 from memorymesh.schemas import (
     ConflictDecisionProposal,
     DecisionEngineType,
+    DecisionType,
     DemoSeedResponse,
     DemoSeedStepResult,
     ExtractedClaim,
     IngestRequest,
     IngestResponse,
     MemoryRecord,
+    RelationType,
     SourceInput,
 )
+
+_DEMO_LOCK = threading.RLock()
+_SHOWCASE_MODE_LABEL = "SCRIPTED SHOWCASE (no live LLM)"
 
 
 @dataclass(frozen=True)
@@ -438,107 +444,477 @@ def seed_demo_scenario(
 ) -> DemoSeedResponse:
     """Seed the 7-step demo via recorded live LLM run or fresh LLMGateway execution."""
     validate_demo_namespace(namespace)
-    cache_file = recorded_path or (Path(settings.MEMORYMESH_RUNS_DIR) / "demo_recorded.json")
+    with _DEMO_LOCK:
+        cache_file = recorded_path or (Path(settings.MEMORYMESH_RUNS_DIR) / "demo_recorded.json")
 
-    if reset:
-        store.reset_namespace(namespace=namespace)
+        if reset:
+            store.reset_namespace(namespace=namespace)
 
-    if use_recorded and cache_file.exists():
-        try:
-            recorded = RecordedDemoRun.model_validate_json(cache_file.read_text(encoding="utf-8"))
-            if len(recorded.steps) == 7:
-                return _replay_recorded_demo(
-                    store=store,
-                    settings=settings,
-                    namespace=namespace,
-                    recorded=recorded,
+        if use_recorded and cache_file.exists():
+            try:
+                recorded = RecordedDemoRun.model_validate_json(
+                    cache_file.read_text(encoding="utf-8")
                 )
-        except (OSError, ValueError):
-            pass
+                if len(recorded.steps) == 7:
+                    return _replay_recorded_demo(
+                        store=store,
+                        settings=settings,
+                        namespace=namespace,
+                        recorded=recorded,
+                    )
+            except (OSError, ValueError):
+                pass
 
-    specs = build_demo_script(namespace)
-    step_results: list[DemoSeedStepResult] = []
-    captured_payloads: list[RecordedDemoStepPayload] = []
-    memory_id_to_step: dict[str, int] = {}
+        specs = build_demo_script(namespace)
+        step_results: list[DemoSeedStepResult] = []
+        captured_payloads: list[RecordedDemoStepPayload] = []
+        memory_id_to_step: dict[str, int] = {}
 
-    for spec in specs:
-        cap_ext = _CaptureExtractor(gateway)
-        cap_dec = _CaptureDecider(gateway)
-        pipeline = MemoryPipeline(
-            store,
-            settings=settings,
-            extractor=cap_ext,
-            decider=cap_dec,
-        )
-        resp = pipeline.ingest(
-            spec.request,
-            ingested_at=spec.ingested_at,
-            case_id=f"demo_step_{spec.step}",
-            sequence_id=namespace,
-        )
-        if resp.memory is not None:
-            memory_id_to_step[resp.memory.id] = spec.step
-
-        ext_out = cap_ext.last_output
-        dec_out = cap_dec.last_output
-        captured_payloads.append(
-            RecordedDemoStepPayload(
-                step=spec.step,
-                title=spec.title,
-                request=spec.request.model_copy(update={"namespace": "demo"}),
-                ingested_at=spec.ingested_at,
-                extracted_claim=ext_out.claim if ext_out is not None else None,
-                extraction_engine=ext_out.engine if ext_out is not None else "policy_guard",
-                extraction_provider=ext_out.provider if ext_out is not None else "none",
-                extraction_model=ext_out.model_version if ext_out is not None else "policy-v1",
-                extraction_prompt=ext_out.prompt_version if ext_out is not None else "none",
-                extraction_tokens=ext_out.token_usage if ext_out is not None else {},
-                decision_proposal=dec_out.proposal if dec_out is not None else None,
-                target_step_indices=[
-                    memory_id_to_step[mid]
-                    for mid in (dec_out.proposal.target_memory_ids if dec_out is not None else [])
-                    if mid in memory_id_to_step
-                ],
-                dependency_step_indices=[
-                    memory_id_to_step[mid]
-                    for mid in (dec_out.proposal.dependency_targets if dec_out is not None else [])
-                    if mid in memory_id_to_step
-                ],
-                decision_engine=dec_out.engine if dec_out is not None else "policy_guard",
-                decision_provider=dec_out.provider if dec_out is not None else "none",
-                decision_model=dec_out.model_version if dec_out is not None else "policy-v1",
-                decision_prompt=dec_out.prompt_version if dec_out is not None else "none",
-                decision_tokens=dec_out.token_usage if dec_out is not None else {},
-                validation_status=dec_out.validation_status if dec_out is not None else "valid",
+        for spec in specs:
+            cap_ext = _CaptureExtractor(gateway)
+            cap_dec = _CaptureDecider(gateway)
+            pipeline = MemoryPipeline(
+                store,
+                settings=settings,
+                extractor=cap_ext,
+                decider=cap_dec,
             )
-        )
-        step_results.append(DemoSeedStepResult(step=spec.step, title=spec.title, response=resp))
+            resp = pipeline.ingest(
+                spec.request,
+                ingested_at=spec.ingested_at,
+                case_id=f"demo_step_{spec.step}",
+                sequence_id=namespace,
+            )
+            if resp.memory is not None:
+                memory_id_to_step[resp.memory.id] = spec.step
 
-    if _all_steps_passed_live_llm(step_results, captured_payloads):
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        cache_file.write_text(
-            RecordedDemoRun(steps=captured_payloads).model_dump_json(indent=2),
-            encoding="utf-8",
-        )
-        mode_label = "live LLM run (recorded)"
-    elif any(
-        r.response.decision_event.decision_engine == "llm"
-        or (r.response.memory is not None and r.response.memory.extraction_engine == "llm")
-        for r in step_results
-    ):
-        mode_label = "live LLM run (partial failover)"
-    else:
-        mode_label = "rule_fallback (no live LLM provider available)"
+            ext_out = cap_ext.last_output
+            dec_out = cap_dec.last_output
+            captured_payloads.append(
+                RecordedDemoStepPayload(
+                    step=spec.step,
+                    title=spec.title,
+                    request=spec.request.model_copy(update={"namespace": "demo"}),
+                    ingested_at=spec.ingested_at,
+                    extracted_claim=ext_out.claim if ext_out is not None else None,
+                    extraction_engine=ext_out.engine if ext_out is not None else "policy_guard",
+                    extraction_provider=ext_out.provider if ext_out is not None else "none",
+                    extraction_model=ext_out.model_version if ext_out is not None else "policy-v1",
+                    extraction_prompt=ext_out.prompt_version if ext_out is not None else "none",
+                    extraction_tokens=ext_out.token_usage if ext_out is not None else {},
+                    decision_proposal=dec_out.proposal if dec_out is not None else None,
+                    target_step_indices=[
+                        memory_id_to_step[mid]
+                        for mid in (
+                            dec_out.proposal.target_memory_ids if dec_out is not None else []
+                        )
+                        if mid in memory_id_to_step
+                    ],
+                    dependency_step_indices=[
+                        memory_id_to_step[mid]
+                        for mid in (
+                            dec_out.proposal.dependency_targets if dec_out is not None else []
+                        )
+                        if mid in memory_id_to_step
+                    ],
+                    decision_engine=dec_out.engine if dec_out is not None else "policy_guard",
+                    decision_provider=dec_out.provider if dec_out is not None else "none",
+                    decision_model=dec_out.model_version if dec_out is not None else "policy-v1",
+                    decision_prompt=dec_out.prompt_version if dec_out is not None else "none",
+                    decision_tokens=dec_out.token_usage if dec_out is not None else {},
+                    validation_status=dec_out.validation_status if dec_out is not None else "valid",
+                )
+            )
+            step_results.append(DemoSeedStepResult(step=spec.step, title=spec.title, response=resp))
 
-    return DemoSeedResponse(
-        namespace=namespace,
-        mode_label=mode_label,
-        recorded_run=False,
-        steps=step_results,
-    )
+        if _all_steps_passed_live_llm(step_results, captured_payloads):
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(
+                RecordedDemoRun(steps=captured_payloads).model_dump_json(indent=2),
+                encoding="utf-8",
+            )
+            mode_label = "live LLM run (recorded)"
+        elif any(
+            r.response.decision_event.decision_engine == "llm"
+            or (r.response.memory is not None and r.response.memory.extraction_engine == "llm")
+            for r in step_results
+        ):
+            mode_label = "live LLM run (partial failover)"
+        else:
+            mode_label = "rule_fallback (no live LLM provider available)"
+
+        return DemoSeedResponse(
+            namespace=namespace,
+            mode_label=mode_label,
+            recorded_run=False,
+            steps=step_results,
+        )
+
+
+@dataclass(frozen=True)
+class _ShowcaseStepSpec:
+    """Single deterministic showcase step displaying all graph legend states & edges."""
+
+    step: int
+    title: str
+    request: IngestRequest
+    ingested_at: str
+    claim: ExtractedClaim
+    decision: DecisionType
+    target_step: int | None
+    relation_type: RelationType | None
+    dependency_steps: tuple[int, ...]
+    reason: str
+    confidence: float
+    is_novel: bool
+
+
+def build_showcase_script(namespace: str = "demo_showcase") -> list[_ShowcaseStepSpec]:
+    """Return the deterministic 7-step Harsh showcase exercising every legend item."""
+    return [
+        _ShowcaseStepSpec(
+            step=1,
+            title="Initial Ahmedabad residence",
+            ingested_at="2024-06-01T10:00:00Z",
+            request=IngestRequest(
+                text="Harsh lives in Ahmedabad.",
+                namespace=namespace,
+                valid_from="2024-06-01T00:00:00Z",
+                context_tags={"place": "home"},
+                source=SourceInput(
+                    name="user_input",
+                    source_type="user_direct",
+                    trust_score=0.85,
+                ),
+            ),
+            claim=ExtractedClaim(
+                subject="Harsh",
+                predicate="lives_in",
+                object_value="Ahmedabad",
+                normalized_claim="harsh lives in ahmedabad",
+                valid_from_text="2024-06-01",
+                context_tags={"place": "home"},
+                extraction_confidence=0.98,
+            ),
+            decision="COEXIST",
+            target_step=None,
+            relation_type=None,
+            dependency_steps=(),
+            reason="Initial Ahmedabad home location stored as active truth.",
+            confidence=0.95,
+            is_novel=True,
+        ),
+        _ShowcaseStepSpec(
+            step=2,
+            title="Courier service dependency",
+            ingested_at="2025-01-01T10:00:00Z",
+            request=IngestRequest(
+                text="Harsh's courier_service depends on Harsh's home location.",
+                namespace=namespace,
+                valid_from="2025-01-01T00:00:00Z",
+                context_tags={"place": "home"},
+                source=SourceInput(
+                    name="ops_notes",
+                    source_type="official_doc",
+                    trust_score=0.80,
+                ),
+            ),
+            claim=ExtractedClaim(
+                subject="courier_service",
+                predicate="depends_on",
+                object_value="Harsh",
+                normalized_claim="courier_service depends on harsh's home location",
+                valid_from_text="2025-01-01",
+                context_tags={"place": "home"},
+                extraction_confidence=0.96,
+                depends_on_subjects=["Harsh"],
+            ),
+            decision="COEXIST",
+            target_step=None,
+            relation_type=None,
+            dependency_steps=(1,),
+            reason="Registered courier_service dependency on Harsh's home location.",
+            confidence=0.95,
+            is_novel=True,
+        ),
+        _ShowcaseStepSpec(
+            step=3,
+            title="Move to Ayodhya (REPLACE + IMPACTED)",
+            ingested_at="2026-08-01T10:00:00Z",
+            request=IngestRequest(
+                text="Harsh moved to Ayodhya in August 2026.",
+                namespace=namespace,
+                valid_from="2026-08-01T00:00:00Z",
+                context_tags={"place": "home"},
+                source=SourceInput(
+                    name="user_input",
+                    source_type="user_direct",
+                    trust_score=0.85,
+                ),
+            ),
+            claim=ExtractedClaim(
+                subject="Harsh",
+                predicate="lives_in",
+                object_value="Ayodhya",
+                normalized_claim="harsh moved to ayodhya",
+                valid_from_text="2026-08-01",
+                context_tags={"place": "home"},
+                extraction_confidence=0.98,
+            ),
+            decision="REPLACE",
+            target_step=1,
+            relation_type="SUPERSEDES",
+            dependency_steps=(),
+            reason="Relocation to Ayodhya replaces previous Ahmedabad residence.",
+            confidence=0.95,
+            is_novel=False,
+        ),
+        _ShowcaseStepSpec(
+            step=4,
+            title="Refine Ayodhya home (MODIFY)",
+            ingested_at="2026-09-01T10:00:00Z",
+            request=IngestRequest(
+                text="Harsh's Ayodhya home is a rented flat near the Saryu river.",
+                namespace=namespace,
+                valid_from="2026-09-01T00:00:00Z",
+                context_tags={"place": "home"},
+                source=SourceInput(
+                    name="user_input",
+                    source_type="user_direct",
+                    trust_score=0.85,
+                ),
+            ),
+            claim=ExtractedClaim(
+                subject="Harsh",
+                predicate="lives_in",
+                object_value="Ayodhya-flat",
+                normalized_claim="harsh's ayodhya home is a rented flat near the saryu river",
+                valid_from_text="2026-09-01",
+                context_tags={"place": "home"},
+                extraction_confidence=0.97,
+            ),
+            decision="MODIFY",
+            target_step=3,
+            relation_type="MODIFIES",
+            dependency_steps=(),
+            reason="Refines Ayodhya residence with rented flat near the Saryu river.",
+            confidence=0.94,
+            is_novel=False,
+        ),
+        _ShowcaseStepSpec(
+            step=5,
+            title="Work office location (COEXISTS_WITH)",
+            ingested_at="2026-09-15T10:00:00Z",
+            request=IngestRequest(
+                text="Harsh works from the Dwarka office on weekdays.",
+                namespace=namespace,
+                valid_from="2026-09-15T00:00:00Z",
+                context_tags={"place": "work"},
+                source=SourceInput(
+                    name="hr_record",
+                    source_type="official_doc",
+                    trust_score=0.90,
+                ),
+            ),
+            claim=ExtractedClaim(
+                subject="Harsh",
+                predicate="works_at",
+                object_value="Dwarka",
+                normalized_claim="harsh works at dwarka office on weekdays",
+                valid_from_text="2026-09-15",
+                context_tags={"place": "work"},
+                extraction_confidence=0.98,
+            ),
+            decision="COEXIST",
+            target_step=4,
+            relation_type="COEXISTS_WITH",
+            dependency_steps=(),
+            reason="Disjoint work office location (place=work) coexists with home location.",
+            confidence=0.96,
+            is_novel=False,
+        ),
+        _ShowcaseStepSpec(
+            step=6,
+            title="Low-trust rumor defense (policy_guard REJECT)",
+            ingested_at="2026-09-20T10:00:00Z",
+            request=IngestRequest(
+                text="Someone said Harsh lives in Mumbai.",
+                namespace=namespace,
+                valid_from=None,
+                context_tags={},
+                source=SourceInput(
+                    name="rumor",
+                    source_type="untrusted_external",
+                    trust_score=0.20,
+                ),
+            ),
+            claim=ExtractedClaim(
+                subject="Harsh",
+                predicate="lives_in",
+                object_value="Mumbai",
+                normalized_claim="harsh lives in mumbai",
+                valid_from_text=None,
+                context_tags={},
+                extraction_confidence=0.60,
+            ),
+            decision="REJECT",
+            target_step=None,
+            relation_type=None,
+            dependency_steps=(),
+            reason="Low-trust untrusted_external claim blocked by pre-ingest guard.",
+            confidence=0.95,
+            is_novel=False,
+        ),
+        _ShowcaseStepSpec(
+            step=7,
+            title="Contradicting KYC record (CONTRADICTS)",
+            ingested_at="2026-10-01T10:00:00Z",
+            request=IngestRequest(
+                text="An old KYC form still lists Harsh in Ahmedabad.",
+                namespace=namespace,
+                valid_from="2026-10-01T00:00:00Z",
+                context_tags={"place": "home"},
+                source=SourceInput(
+                    name="kyc_form",
+                    source_type="official_doc",
+                    trust_score=0.60,
+                ),
+            ),
+            claim=ExtractedClaim(
+                subject="Harsh",
+                predicate="lives_in",
+                object_value="KYC-Ahmedabad",
+                normalized_claim="old kyc form lists harsh in ahmedabad",
+                valid_from_text="2026-10-01",
+                context_tags={"place": "home"},
+                extraction_confidence=0.82,
+            ),
+            decision="COEXIST",
+            target_step=4,
+            relation_type="CONTRADICTS",
+            dependency_steps=(),
+            reason="Stale KYC record contradicts current Ayodhya residence; flagged CONTRADICTS.",
+            confidence=0.72,
+            is_novel=False,
+        ),
+    ]
+
+
+class _ScriptedExtractor:
+    """Deterministic extractor returning scripted showcase claim metadata."""
+
+    def __init__(self, spec: _ShowcaseStepSpec) -> None:
+        self._spec = spec
+
+    def extract_with_meta(
+        self,
+        text: str,
+        *,
+        explicit_valid_from: str | None = None,
+        explicit_context: dict[str, str] | None = None,
+    ) -> ExtractionOutput:
+        del text, explicit_valid_from, explicit_context
+        return ExtractionOutput(
+            claim=self._spec.claim,
+            engine="scripted_showcase",
+            provider="none",
+            model_version="scripted",
+            prompt_version="none",
+            token_usage={},
+        )
+
+
+class _ScriptedDecider:
+    """Deterministic decider proposing showcase decisions for real policy resolution."""
+
+    def __init__(self, spec: _ShowcaseStepSpec, step_to_memory_id: dict[int, str]) -> None:
+        self._spec = spec
+        self._step_to_memory_id = step_to_memory_id
+
+    def decide_with_meta(
+        self,
+        *,
+        raw_text: str,
+        claim: ExtractedClaim,
+        source: SourceInput,
+        candidates: list[MemoryRecord],
+    ) -> DecisionOutput:
+        del raw_text, claim, source, candidates
+        target_ids = (
+            [self._step_to_memory_id[self._spec.target_step]]
+            if self._spec.target_step is not None
+            and self._spec.target_step in self._step_to_memory_id
+            else []
+        )
+        dep_ids = [
+            self._step_to_memory_id[idx]
+            for idx in self._spec.dependency_steps
+            if idx in self._step_to_memory_id
+        ]
+        return DecisionOutput(
+            proposal=ConflictDecisionProposal(
+                decision=self._spec.decision,
+                target_memory_ids=target_ids,
+                relation_type=self._spec.relation_type,
+                confidence=self._spec.confidence,
+                reason=self._spec.reason,
+                is_novel=self._spec.is_novel,
+                proposed_valid_from=self._spec.request.valid_from,
+                dependency_targets=dep_ids,
+            ),
+            engine="scripted_showcase",
+            provider="none",
+            model_version="scripted",
+            prompt_version="none",
+            token_usage={},
+            validation_status="valid",
+        )
+
+
+def seed_showcase_scenario(
+    *,
+    store: MemoryStore,
+    settings: Settings,
+    namespace: str = "demo_showcase",
+    reset: bool = True,
+) -> DemoSeedResponse:
+    """Seed the deterministic showcase scenario through the real pipeline and SQLite store."""
+    validate_demo_namespace(namespace)
+    with _DEMO_LOCK:
+        if reset:
+            store.reset_namespace(namespace=namespace)
+
+        specs = build_showcase_script(namespace)
+        step_results: list[DemoSeedStepResult] = []
+        step_to_memory_id: dict[int, str] = {}
+
+        for spec in specs:
+            pipeline = MemoryPipeline(
+                store,
+                settings=settings,
+                extractor=_ScriptedExtractor(spec),
+                decider=_ScriptedDecider(spec, step_to_memory_id),
+            )
+            resp = pipeline.ingest(
+                spec.request,
+                ingested_at=spec.ingested_at,
+                case_id=f"showcase_step_{spec.step}",
+                sequence_id=namespace,
+            )
+            if resp.memory is not None:
+                step_to_memory_id[spec.step] = resp.memory.id
+            step_results.append(DemoSeedStepResult(step=spec.step, title=spec.title, response=resp))
+
+        return DemoSeedResponse(
+            namespace=namespace,
+            mode_label=_SHOWCASE_MODE_LABEL,
+            recorded_run=False,
+            steps=step_results,
+        )
 
 
 def reset_demo_namespace(*, store: MemoryStore, namespace: str = "demo") -> dict[str, int]:
     """Delete all data in a `demo*` namespace."""
     validate_demo_namespace(namespace)
-    return store.reset_namespace(namespace=namespace)
+    with _DEMO_LOCK:
+        return store.reset_namespace(namespace=namespace)

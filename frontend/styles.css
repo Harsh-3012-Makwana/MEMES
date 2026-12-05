@@ -574,7 +574,19 @@ html[data-theme="calm"] .route-hero {
   border-color: transparent;
 }
 
-html[data-theme="calm"] .graph-hero-strip {
+html[data-theme="calm"] .graph-hero-strip:not(.has-showcase) {
+  display: none;
+}
+
+html[data-theme="calm"] .graph-hero-strip.has-showcase {
+  display: flex;
+  background: rgba(16, 18, 28, 0.90);
+  border-bottom: 1px solid rgba(86, 204, 242, 0.36);
+}
+
+html[data-theme="calm"] .graph-hero-strip.has-showcase .hero-kicker,
+html[data-theme="calm"] .graph-hero-strip.has-showcase .hero-sub,
+html[data-theme="calm"] .graph-hero-strip.has-showcase #graph-stat-tiles {
   display: none;
 }
 
@@ -593,7 +605,8 @@ html[data-theme="calm"] .graph-hero-strip {
 
 .graph-hero-title {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
 }
@@ -1117,6 +1130,32 @@ html[data-theme="vivid"] .btn-primary:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.12);
 }
 
+.badge-showcase {
+  background: rgba(86, 204, 242, 0.14);
+  color: var(--sky-ink);
+  border: 1px solid rgba(86, 204, 242, 0.48);
+}
+
+.badge-contested {
+  background: rgba(244, 77, 109, 0.18);
+  color: var(--crimson-ink);
+  border-color: rgba(244, 77, 109, 0.56);
+}
+
+.btn-showcase {
+  background: rgba(86, 204, 242, 0.14);
+  color: var(--sky-ink);
+  border: 1px solid rgba(86, 204, 242, 0.52);
+  font-weight: 600;
+}
+
+.btn-showcase:hover:not(:disabled),
+.btn-showcase:focus-visible:not(:disabled) {
+  background: rgba(86, 204, 242, 0.24);
+  border-color: rgba(86, 204, 242, 0.78);
+  color: #FFFFFF;
+}
+
 /* Route 1: #/graph (Canvas + Time-Travel Dock + Slim Inspector Drawer) */
 .graph-view {
   display: flex;
@@ -1318,6 +1357,11 @@ html[data-theme="vivid"] .mm-node-modified .mm-node-card {
 .mm-node.impacted .mm-node-card {
   stroke: var(--coral);
   stroke-width: 2.2;
+}
+
+.mm-node.contested:not(.selected) .mm-node-card {
+  stroke: var(--crimson);
+  stroke-width: 2.1;
 }
 
 html[data-theme="vivid"] .mm-node.impacted .mm-node-card {
@@ -1610,6 +1654,13 @@ html[data-theme="vivid"] .mm-edge-path.mm-edge-flow:not(.dimmed) {
   grid-template-columns: 1.2fr 1.1fr auto;
   gap: 6px;
   margin-bottom: 8px;
+}
+
+.demo-showcase-actions {
+  display: grid;
+  grid-template-columns: 1.45fr auto;
+  gap: 6px;
+  margin-bottom: 10px;
 }
 
 .demo-step-list {
@@ -3324,6 +3375,9 @@ html[data-theme="vivid"] .compare-card-cluttered {
   }
   .demo-bulk-actions #btn-demo-reset {
     grid-column: 1 / -1;
+  }
+  .demo-showcase-actions {
+    grid-template-columns: 1fr;
   }
   .field-row,
   .compare-controls,

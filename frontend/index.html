@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MemoryMesh — Conflict-Aware Long-Term AI Memory</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23090A0E'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%239361FF'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./styles.css?v=6">
+  <link rel="stylesheet" href="./styles.css?v=7">
   <script src="./vendor/d3.min.js" defer></script>
   <script src="./vendor/dagre.min.js" defer></script>
-  <script src="./app.js?v=6" defer></script>
+  <script src="./app.js?v=7" defer></script>
 </head>
 <body>
   <div class="aurora-backdrop" aria-hidden="true"></div>
@@ -117,10 +117,11 @@
         <!-- Route 1: #/graph (Canvas + Time-Travel Dock + Closable Inspector Drawer) -->
         <section id="view-graph" class="route-view graph-view" data-route="/graph">
           <div class="graph-main-column">
-            <div class="graph-hero-strip route-hero route-hero-graph">
+            <div id="graph-hero-strip" class="graph-hero-strip route-hero route-hero-graph">
               <div class="graph-hero-title">
                 <span class="hero-kicker">Conflict Graph</span>
                 <span class="hero-sub">Temporal lineage, dependencies &amp; active truth</span>
+                <span id="graph-showcase-badge" class="badge badge-showcase hidden">SCRIPTED SHOWCASE (no live LLM)</span>
               </div>
               <div id="graph-stat-tiles" class="stat-tiles-compact" aria-label="Graph Statistics"></div>
             </div>
@@ -169,6 +170,7 @@
                 <p>Click <strong>Run 7-Step Conflict Demo</strong>, jump to <strong>Ingest</strong> for custom statements, or test Step 1 immediately.</p>
                 <div class="empty-actions">
                   <button id="btn-empty-seed" type="button" class="btn btn-primary btn-sm">Run 7-Step Conflict Demo</button>
+                  <button id="btn-empty-showcase" type="button" class="btn btn-showcase btn-sm">Run Scripted Showcase</button>
                   <button id="btn-empty-step1" type="button" class="btn btn-secondary btn-sm">Start with Step 1</button>
                 </div>
               </div>
@@ -228,6 +230,10 @@
                   <button id="btn-demo-seed" type="button" class="btn btn-primary btn-sm">Seed / Replay All</button>
                   <button id="btn-demo-live" type="button" class="btn btn-secondary btn-sm">Run Live Fresh</button>
                   <button id="btn-demo-reset" type="button" class="btn btn-danger btn-sm">Reset</button>
+                </div>
+                <div class="demo-showcase-actions">
+                  <button id="btn-demo-showcase" type="button" class="btn btn-showcase btn-sm">Run Scripted Showcase</button>
+                  <button id="btn-demo-showcase-reset" type="button" class="btn btn-ghost btn-sm">Reset showcase</button>
                 </div>
                 <p class="helper-text">Run all 7 steps at once via <code>/demo/seed</code>, or step one-by-one below via live <code>/ingest</code>:</p>
                 <div id="demo-step-list" class="demo-step-list"></div>

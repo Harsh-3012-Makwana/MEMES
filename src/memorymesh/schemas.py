@@ -26,7 +26,13 @@ SourceType = Literal[
     "manual_demo",
 ]
 QueryMode = Literal["current", "historical", "as_of", "all"]
-DecisionEngineType = Literal["llm", "rule_baseline", "rule_fallback", "policy_guard"]
+DecisionEngineType = Literal[
+    "llm",
+    "rule_baseline",
+    "rule_fallback",
+    "policy_guard",
+    "scripted_showcase",
+]
 
 
 class SourceInput(BaseModel):
@@ -268,6 +274,13 @@ class DemoSeedRequest(BaseModel):
 
     namespace: str = Field(default="demo", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     use_recorded: bool = True
+    reset: bool = True
+
+
+class DemoShowcaseRequest(BaseModel):
+    """Request to seed the deterministic all-legend showcase without LLM calls."""
+
+    namespace: str = Field(default="demo_showcase", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     reset: bool = True
 
 

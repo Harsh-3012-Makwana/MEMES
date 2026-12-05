@@ -260,10 +260,49 @@
     const spinner = el("ingest-spinner");
     if (spinner) spinner.classList.toggle("hidden", !isBusy);
     document
-      .querySelectorAll(".step-btn, #btn-ingest-submit, #btn-demo-seed, #btn-demo-live, #btn-demo-reset")
+      .querySelectorAll(
+        ".step-btn, #btn-ingest-submit, #btn-demo-seed, #btn-demo-live, #btn-demo-reset, " +
+          "#btn-empty-seed, #btn-empty-step1, #btn-demo-showcase, #btn-demo-showcase-reset, #btn-empty-showcase"
+      )
       .forEach((b) => {
         b.disabled = isBusy;
       });
+  }
+
+  function isShowcaseEngine(engine) {
+    return engine === "scripted_showcase";
+  }
+
+  function isShowcaseActive() {
+    return (
+      state.namespace === "demo_showcase" ||
+      (state.decisions || []).some((d) => isShowcaseEngine(d.decision_engine)) ||
+      (state.graph.nodes || []).some((n) => isShowcaseEngine(n.extraction_engine))
+    );
+  }
+
+  function getContestedNodeIds() {
+    return new Set(
+      (state.graph.edges || [])
+        .filter((e) => e.relation_type === "CONTRADICTS")
+        .map((e) => e.from_memory_id)
+    );
+  }
+
+  function updateShowcaseIndicators() {
+    const active = isShowcaseActive();
+    const strip = el("graph-hero-strip");
+    const graphBadge = el("graph-showcase-badge");
+    if (strip) strip.classList.toggle("has-showcase", active);
+    if (graphBadge) graphBadge.classList.toggle("hidden", !active);
+    const modeBadge = el("demo-mode-badge");
+    if (modeBadge && active && (state.graph.nodes || []).length > 0) {
+      modeBadge.textContent = "SCRIPTED SHOWCASE (no live LLM)";
+      modeBadge.className = "badge badge-showcase";
+      modeBadge.classList.remove("hidden");
+    } else if (modeBadge && state.namespace === "demo_showcase" && (state.graph.nodes || []).length === 0) {
+      modeBadge.classList.add("hidden");
+    }
   }
 
   async function apiFetch(path, options) {
@@ -456,7 +495,14 @@
     decBadge.textContent = ev.decision;
 
     const modeBadge = el("last-result-mode");
-    if (isRecorded) {
+    const showcaseEvent =
+      isShowcaseEngine(ev.decision_engine) ||
+      (state.namespace === "demo_showcase" && ev.decision_engine === "policy_guard");
+    if (showcaseEvent) {
+      modeBadge.className = "badge badge-showcase";
+      modeBadge.textContent = "SCRIPTED SHOWCASE (no live LLM)";
+      modeBadge.classList.remove("hidden");
+    } else if (isRecorded) {
       modeBadge.className = "badge badge-recorded";
       modeBadge.textContent = "recorded run";
       modeBadge.classList.remove("hidden");
@@ -511,7 +557,10 @@
     clearTimeout(state.incomingTimer);
 
     const isFallback = ev.decision_engine === "rule_fallback";
-    el("incoming-stage-label").textContent = isFallback
+    const isShowcase = isShowcaseEngine(ev.decision_engine);
+    el("incoming-stage-label").textContent = isShowcase
+      ? "Incoming Claim (SCRIPTED SHOWCASE)"
+      : isFallback
       ? "Incoming Claim (Rule Fallback)"
       : isRecorded
       ? "Incoming Claim (Recorded Replay)"
@@ -610,6 +659,7 @@
 
     updateNavCounts();
     populateDecisionEngineFilter();
+    updateShowcaseIndicators();
     renderGraph();
     renderTimelineDock();
     renderInspector();
@@ -742,11 +792,6 @@
 
     for (const e of storedEdges) {
       if (!nodeMap.has(e.from_memory_id) || !nodeMap.has(e.to_memory_id)) continue;
-      const sameChain =
-        chainComponentOf.get(e.from_memory_id) === chainComponentOf.get(e.to_memory_id);
-      if (sameChain && (e.relation_type === "SUPERSEDES" || e.relation_type === "MODIFIES")) {
-        continue;
-      }
       displayEdges.push({
         id: e.id,
         from_memory_id: e.from_memory_id,
@@ -764,8 +809,8 @@
     if (visibleNodes.length === 0) return pos;
 
     const sortedNodes = [...visibleNodes].sort(compareMemoriesChronological);
-    const colGap = NODE_W + 84;
-    const rowGap = NODE_H + 56;
+    const colGap = NODE_W + 124;
+    const rowGap = NODE_H + 74;
     const startX = 190;
     const startY = 120;
 
@@ -805,10 +850,13 @@
     const dx = dstPos.x - srcPos.x;
     const dy = dstPos.y - srcPos.y;
     const dist = Math.hypot(dx, dy) || 1;
-    const nx = -dy / dist;
-    const ny = dx / dist;
-    const offsetStep = pairTotal > 1 ? (pairIndex - (pairTotal - 1) / 2) * 34 : 0;
-    const curveLift = offsetStep === 0 ? Math.min(24, dist * 0.06) : offsetStep;
+    // Canonicalize normal sign so opposite-direction edges (A->B vs B->A) bend apart cleanly
+    const flipNorm = srcPos.x > dstPos.x || (srcPos.x === dstPos.x && srcPos.y > dstPos.y);
+    const normSign = flipNorm ? -1 : 1;
+    const nx = normSign * (-dy / dist);
+    const ny = normSign * (dx / dist);
+    const offsetStep = pairTotal > 1 ? (pairIndex - (pairTotal - 1) / 2) * 68 : 0;
+    const curveLift = pairTotal > 1 ? offsetStep : Math.min(24, dist * 0.06);
 
     const sx = srcPos.x;
     const sy = srcPos.y;
@@ -973,6 +1021,7 @@
       ? new Set((state.timeline.active_at_as_of || []).map((m) => m.id))
       : null;
     const impactedSet = new Set(state.graph.impacted_memory_ids || []);
+    const contestedSet = getContestedNodeIds();
 
     const pairBuckets = new Map();
     for (const e of displayEdges) {
@@ -1062,12 +1111,14 @@
       if (!p) continue;
       const isSelected = state.selectedNodeId === mem.id;
       const isImpacted = impactedSet.has(mem.id);
+      const isContested = contestedSet.has(mem.id);
       const isDimmed = activeAtAsOfIds !== null && !activeAtAsOfIds.has(mem.id);
 
       const isPulseNode = state.pulseMemoryId === mem.id;
       const classes = ["mm-node", `mm-node-${mem.status}`];
       if (isSelected) classes.push("selected");
       if (isImpacted) classes.push("impacted");
+      if (isContested) classes.push("contested");
       if (isDimmed) classes.push("dimmed");
       if (isPulseNode) classes.push("is-pulse-node");
 
@@ -1161,21 +1212,39 @@
       stTxt.textContent = statusLabel;
       gNode.appendChild(stTxt);
 
+      const isDependsNode = mem.predicate_key === "depends_on" && Boolean(mem.object_value);
       const rawObj = mem.object_value || mem.normalized_claim || mem.subject_key;
-      const headlineLines = wrapLines(rawObj, 17, 1);
-      const headlineEl = makeSvgEl("text", {
-        x: 16,
-        y: 28,
-        class: "mm-node-headline",
-        "font-size": headlineLines[0] && headlineLines[0].length > 15 ? 16 : 18,
-      });
-      headlineEl.textContent = headlineLines[0] || rawObj;
-      gNode.appendChild(headlineEl);
+      if (isDependsNode) {
+        const line1 = wrapLines(mem.subject_key, 19, 1)[0] || mem.subject_key;
+        const line2 = wrapLines(`depends on ${mem.object_value}`, 26, 1)[0] || `depends on ${mem.object_value}`;
+        const headlineEl = makeSvgEl("text", {
+          x: 16,
+          y: 23,
+          class: "mm-node-headline",
+          "font-size": 13.5,
+        });
+        const t1 = makeSvgEl("tspan", { x: 16, y: 23 });
+        t1.textContent = line1;
+        const t2 = makeSvgEl("tspan", { x: 16, y: 40 });
+        t2.textContent = line2;
+        headlineEl.append(t1, t2);
+        gNode.appendChild(headlineEl);
+      } else {
+        const headlineLines = wrapLines(rawObj, 17, 1);
+        const headlineEl = makeSvgEl("text", {
+          x: 16,
+          y: 28,
+          class: "mm-node-headline",
+          "font-size": headlineLines[0] && headlineLines[0].length > 15 ? 16 : 18,
+        });
+        headlineEl.textContent = headlineLines[0] || rawObj;
+        gNode.appendChild(headlineEl);
+      }
 
       const subLines = wrapLines(`${mem.subject_key} · ${mem.predicate_key}`, 36, 1);
       const subEl = makeSvgEl("text", {
         x: 16,
-        y: 52,
+        y: isDependsNode ? 57 : 52,
         fill: "#A6E8FC",
         "font-size": 11,
         "font-weight": 600,
@@ -1185,13 +1254,41 @@
 
       const dateEl = makeSvgEl("text", {
         x: 16,
-        y: 74,
+        y: isDependsNode ? 75 : 74,
         fill: "#D4D5E2",
         "font-size": 11,
         "font-family": "ui-monospace, Menlo, Consolas, monospace",
       });
       dateEl.textContent = `${shortDate(mem.valid_from)} -> ${shortDate(mem.valid_to)}`;
       gNode.appendChild(dateEl);
+
+      if (isContested) {
+        const cLabel = "Contested";
+        const cW = cLabel.length * 6.4 + 14;
+        gNode.appendChild(
+          makeSvgEl("rect", {
+            x: NODE_W - cW - 10,
+            y: 63,
+            width: cW,
+            height: 18,
+            rx: 9,
+            fill: "rgba(244, 77, 109, 0.22)",
+            stroke: "rgba(244, 77, 109, 0.65)",
+            "stroke-width": 1,
+          })
+        );
+        const cTxt = makeSvgEl("text", {
+          x: NODE_W - cW / 2 - 10,
+          y: 72,
+          fill: "#FFB5C4",
+          "font-size": 9,
+          "font-weight": 700,
+          "text-anchor": "middle",
+          "dominant-baseline": "central",
+        });
+        cTxt.textContent = cLabel;
+        gNode.appendChild(cTxt);
+      }
 
       const ctxEntries = Object.entries(mem.context_tags || {})
         .map(([k, v]) => `${k}=${v}`)
@@ -1444,6 +1541,8 @@
   function populateInspectorContent(bodyEl, mem, { onSelectConnected }) {
     clearNode(bodyEl);
     const isImpacted = (state.graph.impacted_memory_ids || []).includes(mem.id);
+    const isContested = getContestedNodeIds().has(mem.id);
+    const isShowcaseMem = isShowcaseEngine(mem.extraction_engine);
     const src = (state.graph.sources || {})[mem.source_id];
     const ctxEntries = Object.entries(mem.context_tags || {});
 
@@ -1459,6 +1558,12 @@
     badgeRow.appendChild(makeEl("span", statusBadgeClass(mem.status), mem.status));
     if (isImpacted) {
       badgeRow.appendChild(makeEl("span", "badge badge-impacted", "Impacted Dependent"));
+    }
+    if (isContested) {
+      badgeRow.appendChild(makeEl("span", "badge badge-contested", "Contested"));
+    }
+    if (isShowcaseMem) {
+      badgeRow.appendChild(makeEl("span", "badge badge-showcase", "SCRIPTED SHOWCASE (no live LLM)"));
     }
     heroTop.appendChild(badgeRow);
     heroTop.appendChild(makeEl("span", "inspector-hero-id", mem.id));
@@ -1569,7 +1674,7 @@
     provCard.appendChild(provGrid);
     sectionsGrid.appendChild(provCard);
 
-    // EXTRACTION (violet tint + AI badge)
+    // EXTRACTION (violet tint + AI badge, or explicit scripted showcase label)
     const extCard = makeInspectorCard("EXTRACTION", "inspector-card-violet");
     const isAiExt = mem.extraction_engine === "llm";
     const isFallbackExt = mem.extraction_engine === "rule_fallback";
@@ -1579,10 +1684,16 @@
         "span",
         isAiExt
           ? "badge badge-ai"
+          : isShowcaseMem
+          ? "badge badge-showcase"
           : isFallbackExt
           ? "badge badge-fallback"
           : "badge badge-muted",
-        isAiExt ? `AI / ${mem.extraction_engine}` : mem.extraction_engine
+        isAiExt
+          ? `AI / ${mem.extraction_engine}`
+          : isShowcaseMem
+          ? "SCRIPTED SHOWCASE (no live LLM)"
+          : mem.extraction_engine
       )
     );
     extCard.appendChild(extHead);
@@ -1672,7 +1783,7 @@
     const selectEl = el("decision-filter-engine");
     if (!selectEl) return;
     const prev = state.decisionFilters.engine || "all";
-    const opts = new Set(["llm", "rule_fallback", "policy_guard", "rule_baseline"]);
+    const opts = new Set(["llm", "rule_fallback", "policy_guard", "rule_baseline", "scripted_showcase"]);
     for (const ev of state.decisions || []) {
       if (ev.decision_engine) opts.add(ev.decision_engine);
       if (ev.provider && ev.provider !== "none") opts.add(ev.provider);
@@ -1744,6 +1855,9 @@
       const rightTags = makeEl("div", "provenance-row");
       const isFallback = ev.decision_engine === "rule_fallback";
       const isAiEngine = ev.decision_engine === "llm";
+      const isShowcase =
+        isShowcaseEngine(ev.decision_engine) ||
+        (state.namespace === "demo_showcase" && ev.decision_engine === "policy_guard");
       rightTags.appendChild(
         makeEl(
           "span",
@@ -1755,6 +1869,9 @@
           `engine=${ev.decision_engine}`
         )
       );
+      if (isShowcase) {
+        rightTags.appendChild(makeEl("span", "badge badge-showcase", "SCRIPTED SHOWCASE (no live LLM)"));
+      }
       if (state.recordedEventIds.has(ev.id)) {
         rightTags.appendChild(makeEl("span", "badge badge-recorded", "recorded run"));
       }
@@ -1876,6 +1993,7 @@
     const nodes = state.graph.nodes || [];
     const sources = state.graph.sources || {};
     const impactedSet = new Set(state.graph.impacted_memory_ids || []);
+    const contestedSet = getContestedNodeIds();
     const search = (state.memoryFilters.search || "").trim().toLowerCase();
     const statusFilter = state.memoryFilters.status || "all";
 
@@ -1909,6 +2027,7 @@
     for (const mem of filtered) {
       const isSelected = state.selectedNodeId === mem.id;
       const isImpacted = impactedSet.has(mem.id);
+      const isContested = contestedSet.has(mem.id);
       const src = sources[mem.source_id];
       const rowStripeClass = isImpacted
         ? "mem-row-impacted"
@@ -1944,6 +2063,9 @@
       statusGroup.appendChild(makeEl("span", statusBadgeClass(mem.status), mem.status));
       if (isImpacted) {
         statusGroup.appendChild(makeEl("span", "badge badge-impacted", "IMPACTED"));
+      }
+      if (isContested) {
+        statusGroup.appendChild(makeEl("span", "badge badge-contested", "Contested"));
       }
       tdStatus.appendChild(statusGroup);
 
@@ -2281,6 +2403,7 @@
   }
 
   async function ingestSingleClaim(payload) {
+    if (state.busy) return;
     hideError();
     if (!payload || !String(payload.text || "").trim()) {
       showError("Please enter a statement to ingest.");
@@ -2360,6 +2483,7 @@
   }
 
   async function runDemoSeed({ useRecorded }) {
+    if (state.busy) return;
     hideError();
     hideNotice();
     if (!state.namespace.startsWith("demo")) {
@@ -2434,7 +2558,70 @@
     }
   }
 
+  async function runDemoShowcase() {
+    if (state.busy) return;
+    hideError();
+    hideNotice();
+    state.namespace = "demo_showcase";
+    el("namespace-input").value = "demo_showcase";
+    setBusy(true);
+    try {
+      const resp = await apiFetch("/demo/showcase", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ namespace: "demo_showcase", reset: true }),
+      });
+      clearIngestPulse();
+      state.recordedEventIds.clear();
+      state.failoverByEventId.clear();
+      state.manualPositions.clear();
+      state.asOfSelected = null;
+      state.compareDirty = true;
+
+      const modeBadge = el("demo-mode-badge");
+      modeBadge.textContent = resp.mode_label || "SCRIPTED SHOWCASE (no live LLM)";
+      modeBadge.className = "badge badge-showcase";
+      modeBadge.classList.remove("hidden");
+
+      for (const s of resp.steps || []) {
+        recordIngestMetadata(s.response, false);
+      }
+      showNotice("Loaded deterministic scripted showcase in demo_showcase (no live LLM calls used).");
+
+      if (resp.steps && resp.steps.length > 0) {
+        const last = resp.steps[resp.steps.length - 1];
+        showIncomingAnimation(last.response, false);
+        if (last.response.memory) {
+          state.selectedNodeId = last.response.memory.id;
+        }
+      }
+
+      await refreshAllData({ preserveLayout: false });
+      await refreshHealth();
+
+      el("compare-query").value = "Harsh Ahmedabad Ayodhya";
+      el("compare-mode").value = "current";
+      el("compare-as-of").value = "";
+      el("compare-context").value = "place=home";
+      state.activeComparePreset = "";
+      updatePresetButtonStyles();
+      await runCompare();
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetShowcaseNamespace() {
+    if (state.busy) return;
+    state.namespace = "demo_showcase";
+    el("namespace-input").value = "demo_showcase";
+    await resetDemoNamespace();
+  }
+
   async function resetDemoNamespace() {
+    if (state.busy) return;
     hideError();
     hideNotice();
     if (!state.namespace.startsWith("demo")) {
@@ -2728,7 +2915,10 @@
     el("btn-demo-seed").addEventListener("click", () => runDemoSeed({ useRecorded: true }));
     el("btn-demo-live").addEventListener("click", () => runDemoSeed({ useRecorded: false }));
     el("btn-demo-reset").addEventListener("click", () => resetDemoNamespace());
+    el("btn-demo-showcase").addEventListener("click", () => runDemoShowcase());
+    el("btn-demo-showcase-reset").addEventListener("click", () => resetShowcaseNamespace());
     el("btn-empty-seed").addEventListener("click", () => runDemoSeed({ useRecorded: true }));
+    el("btn-empty-showcase").addEventListener("click", () => runDemoShowcase());
     el("btn-empty-step1").addEventListener("click", () => ingestSingleClaim(DEMO_STEPS[0].payload));
 
     el("btn-last-view-graph").addEventListener("click", () => {

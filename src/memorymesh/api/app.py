@@ -25,7 +25,12 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from memorymesh.config import Settings, get_settings
 from memorymesh.db.store import MemoryStore
-from memorymesh.demo import reset_demo_namespace, seed_demo_scenario, validate_demo_namespace
+from memorymesh.demo import (
+    reset_demo_namespace,
+    seed_demo_scenario,
+    seed_showcase_scenario,
+    validate_demo_namespace,
+)
 from memorymesh.engine.pipeline import MemoryPipeline
 from memorymesh.engine.retrieval import MemoryRetriever
 from memorymesh.llm.gateway import LLMGateway
@@ -34,6 +39,7 @@ from memorymesh.schemas import (
     DemoResetRequest,
     DemoSeedRequest,
     DemoSeedResponse,
+    DemoShowcaseRequest,
     ErrorDetail,
     GraphResponse,
     IngestRequest,
@@ -53,7 +59,7 @@ logger = logging.getLogger("memorymesh.api")
 _NAMESPACE_PATTERN = r"^[a-zA-Z0-9_-]{1,64}$"
 _REQUEST_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _DEFAULT_FRONTEND_DIR = Path(__file__).resolve().parents[3] / "frontend"
-_JSON_POST_PATHS = frozenset({"/ingest", "/query", "/demo/seed", "/demo/reset"})
+_JSON_POST_PATHS = frozenset({"/ingest", "/query", "/demo/seed", "/demo/showcase", "/demo/reset"})
 
 
 class _PayloadTooLargeError(Exception):
@@ -660,7 +666,7 @@ def create_app(
                 code="demo_endpoints_disabled",
                 message=(
                     "Demo endpoints are disabled. Set MEMORYMESH_ENABLE_DEMO_ENDPOINTS=true "
-                    "to enable /demo/seed and /demo/reset."
+                    "to enable /demo/seed, /demo/showcase, and /demo/reset."
                 ),
                 request_id=_extract_request_id(request),
             ),
@@ -685,6 +691,24 @@ def create_app(
             use_recorded=req_body.use_recorded,
             reset=req_body.reset,
             recorded_path=recorded_demo_path,
+        )
+
+    @application.post("/demo/showcase", response_model=DemoSeedResponse)
+    def demo_showcase(
+        request: Request,
+        payload: DemoShowcaseRequest | None = None,
+    ) -> DemoSeedResponse | JSONResponse:
+        disabled = _require_demo_enabled(request)
+        if disabled is not None:
+            return disabled
+        req_body = payload or DemoShowcaseRequest()
+        validate_demo_namespace(req_body.namespace)
+        active_store, _gw, _pipe, _ret = runtime.ensure_initialized()
+        return seed_showcase_scenario(
+            store=active_store,
+            settings=resolved_settings,
+            namespace=req_body.namespace,
+            reset=req_body.reset,
         )
 
     @application.post("/demo/reset")

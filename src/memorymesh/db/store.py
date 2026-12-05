@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Concatenate, cast
 
 from memorymesh.normalize import (
     build_fts_match_query,
@@ -38,6 +40,19 @@ from memorymesh.schemas import (
 )
 
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+
+
+def _synchronized[**P, R](
+    fn: Callable[Concatenate[MemoryStore, P], R],
+) -> Callable[Concatenate[MemoryStore, P], R]:
+    """Serialize SQLite access per MemoryStore instance across FastAPI worker threads."""
+
+    @wraps(fn)
+    def wrapper(self: MemoryStore, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self._lock:
+            return fn(self, *args, **kwargs)
+
+    return wrapper
 
 
 @dataclass(frozen=True)
@@ -76,10 +91,12 @@ class MemoryStore:
         self.db_path = str(db_path)
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 
+    @_synchronized
     def _init_schema(self) -> None:
         self._conn.execute("PRAGMA foreign_keys = ON;")
         schema_sql = _SCHEMA_PATH.read_text(encoding="utf-8")
@@ -97,6 +114,7 @@ class MemoryStore:
             self._conn.execute("ALTER TABLE decision_events ADD COLUMN conflict_reason TEXT")
         self._conn.execute("PRAGMA foreign_keys = ON;")
 
+    @_synchronized
     def close(self) -> None:
         """Close the underlying SQLite connection."""
         self._conn.close()
@@ -109,14 +127,15 @@ class MemoryStore:
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield self._conn
-        except Exception:
-            self._conn.rollback()
-            raise
-        else:
-            self._conn.commit()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except Exception:
+                self._conn.rollback()
+                raise
+            else:
+                self._conn.commit()
 
     @staticmethod
     def _row_to_source(row: sqlite3.Row) -> SourceRecord:
@@ -212,6 +231,7 @@ class MemoryStore:
             ingested_at=str(row["ingested_at"]),
         )
 
+    @_synchronized
     def ensure_source(self, source: SourceInput, *, created_at: str | None = None) -> SourceRecord:
         """Create or reuse an identical provenance source entry."""
         metadata_json = json.dumps(source.metadata, sort_keys=True)
@@ -241,6 +261,7 @@ class MemoryStore:
         assert row is not None
         return self._row_to_source(row)
 
+    @_synchronized
     def append_naive_memory(
         self,
         *,
@@ -268,11 +289,13 @@ class MemoryStore:
             ingested_at=ts,
         )
 
+    @_synchronized
     def ping(self) -> bool:
         """Verify SQLite connectivity with a lightweight read."""
         row = self._conn.execute("SELECT 1").fetchone()
         return row is not None
 
+    @_synchronized
     def search_naive_memories(
         self,
         *,
@@ -302,6 +325,7 @@ class MemoryStore:
         scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return [item[2] for item in scored[:limit]]
 
+    @_synchronized
     def get_source_trusts(self, source_ids: list[str]) -> dict[str, float]:
         """Return mapping of source_id -> trust_score for policy trust checks."""
         if not source_ids:
@@ -314,6 +338,7 @@ class MemoryStore:
         ).fetchall()
         return {str(row["id"]): float(row["trust_score"]) for row in rows}
 
+    @_synchronized
     def get_sources_by_ids(self, source_ids: list[str]) -> dict[str, SourceRecord]:
         """Return mapping of source_id -> SourceRecord for UI provenance cards."""
         if not source_ids:
@@ -326,6 +351,7 @@ class MemoryStore:
         ).fetchall()
         return {str(row["id"]): self._row_to_source(row) for row in rows}
 
+    @_synchronized
     def get_memory(self, memory_id: str, *, namespace: str | None = None) -> MemoryRecord | None:
         """Fetch a single memory by ID (optionally scoped by namespace)."""
         if namespace is not None:
@@ -340,6 +366,7 @@ class MemoryStore:
             ).fetchone()
         return self._row_to_memory(row) if row is not None else None
 
+    @_synchronized
     def find_candidates(
         self,
         *,
@@ -393,6 +420,7 @@ class MemoryStore:
 
         return list(seen.values())[:limit]
 
+    @_synchronized
     def find_memories_by_subject(
         self,
         *,
@@ -412,6 +440,7 @@ class MemoryStore:
         ).fetchall()
         return [self._row_to_memory(r) for r in rows]
 
+    @_synchronized
     def apply_decision_transaction(
         self,
         *,
@@ -620,6 +649,7 @@ class MemoryStore:
         ).fetchall()
         return [self._row_to_memory(r) for r in rows]
 
+    @_synchronized
     def query_memories(
         self,
         *,
@@ -727,6 +757,7 @@ class MemoryStore:
             return is_valid_at(mem.valid_from, mem.valid_to, as_of)
         return False
 
+    @_synchronized
     def get_edges_for_memory(self, memory_id: str, *, namespace: str) -> list[MemoryEdgeRecord]:
         """Return all incoming and outgoing graph edges touching a memory."""
         rows = self._conn.execute(
@@ -739,6 +770,7 @@ class MemoryStore:
         ).fetchall()
         return [self._row_to_edge(r) for r in rows]
 
+    @_synchronized
     def get_graph(self, *, namespace: str) -> tuple[list[MemoryRecord], list[MemoryEdgeRecord]]:
         """Return all memories and edges in a namespace for graph inspection."""
         mem_rows = self._conn.execute(
@@ -759,6 +791,7 @@ class MemoryStore:
         ).fetchall()
         return [self._row_to_memory(r) for r in mem_rows], [self._row_to_edge(r) for r in edge_rows]
 
+    @_synchronized
     def get_timeline(self, *, namespace: str, as_of: str | None = None) -> TimelineResponse:
         """Return point-in-time valid memories plus ordered decision events up to `as_of`."""
         mem_rows = self._conn.execute(
@@ -798,6 +831,7 @@ class MemoryStore:
             checkpoints=checkpoints,
         )
 
+    @_synchronized
     def list_memories(
         self,
         *,
@@ -828,6 +862,7 @@ class MemoryStore:
             ).fetchall()
         return [self._row_to_memory(r) for r in rows]
 
+    @_synchronized
     def get_all_impacted_dependent_ids(self, *, namespace: str) -> list[str]:
         """Return active memory IDs with a DEPENDS_ON edge to a non-active target memory."""
         rows = self._conn.execute(
@@ -846,6 +881,7 @@ class MemoryStore:
         ).fetchall()
         return [str(r["from_memory_id"]) for r in rows]
 
+    @_synchronized
     def reset_namespace(self, *, namespace: str) -> dict[str, int]:
         """Delete all memories, edges, decisions, and naive records in `namespace`."""
         with self._transaction() as conn:
@@ -880,6 +916,7 @@ class MemoryStore:
             "naive_memories": max(0, naive_del),
         }
 
+    @_synchronized
     def list_decisions(self, *, namespace: str, limit: int = 50) -> list[DecisionEventRecord]:
         """List recent decision audit events (newest first)."""
         rows = self._conn.execute(
